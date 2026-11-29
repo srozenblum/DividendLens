@@ -34,7 +34,6 @@
         <button class="nav-tab active" data-view="analyze" onclick="switchView('analyze')">🔍 Analyze</button>
         <button class="nav-tab" data-view="watchlist" onclick="switchView('watchlist')">👁 Watchlist<span id="wl-badge" class="tab-count"></span></button>
         <button class="nav-tab" data-view="portfolio" onclick="switchView('portfolio')">📊 Portfolio</button>
-        <button class="nav-tab" data-view="holdings" onclick="switchView('holdings')">🏦 My Portfolio<span id="holdings-badge" class="tab-count"></span></button>
         <button class="nav-tab" data-view="dividends" onclick="switchView('dividends')">💰 Dividends</button>
       </nav>
       <button id="settings-btn" class="settings-btn" onclick="toggleSettings()" title="Settings" aria-label="Open settings">🔧</button>
@@ -186,11 +185,16 @@
 
   <!-- ===== View: Portfolio ===== -->
   <div id="view-portfolio" class="view">
-    <div class="view-container">
+    <div class="view-container holdings-wide">
       <div class="view-header">
         <h2 class="view-title">Portfolio</h2>
-        <button class="btn-primary" onclick="openAddPurchaseModal()">＋ Add Purchase</button>
+        <div class="view-header-right">
+          <span id="portfolio-updated" class="wl-timestamp"></span>
+          <button id="portfolio-refresh-btn" class="wl-refresh-btn" onclick="refreshPortfolioIncome(true)">↻ Refresh</button>
+          <button class="btn-primary" onclick="openAddPurchaseModal()">＋ Add Purchase</button>
+        </div>
       </div>
+      <div id="portfolio-migration-notice" class="migration-notice hidden" role="status"></div>
       <div id="portfolio-summary-cards" class="summary-cards"></div>
       <div id="portfolio-sector-chart" class="chart-card" style="display:none">
         <div class="chart-title">Allocation by Sector</div>
@@ -205,28 +209,18 @@
         </select>
       </div>
       <div id="portfolio-company-container"></div>
-<div id="portfolio-purchases-container"></div>
-    </div>
-  </div>
 
-  <!-- ===== View: My Portfolio ===== -->
-  <div id="view-holdings" class="view">
-    <div class="view-container holdings-wide">
-      <div class="view-header">
-        <h2 class="view-title">My Portfolio</h2>
-        <div class="view-header-right">
-          <span id="holdings-updated" class="wl-timestamp"></span>
-          <button id="holdings-refresh-btn" class="wl-refresh-btn" onclick="refreshHoldings()">↻ Refresh</button>
-          <button class="btn-primary" onclick="openHoldingModal()">＋ Add holding</button>
-        </div>
-      </div>
-      <p class="holdings-note">Estimated dividends for the shares you hold. Gross is the forward annual dividend times your shares. Net uses the withholding rate in Settings. AUD amounts use a live exchange rate.</p>
-      <p id="holdings-status" class="holdings-status" role="status"></p>
-      <div id="holdings-summary" class="summary-cards holdings-summary"></div>
-      <div id="holdings-table"></div>
-      <h3 class="section-title">Dividend calendar</h3>
-      <p class="holdings-note">Expected payments over the next 12 months, in AUD. Announced dates are already published. Projected dates repeat the recent payment cycle.</p>
-      <div id="holdings-calendar"></div>
+      <h3 class="section-title" id="portfolio-income-title">Estimated income</h3>
+      <p id="portfolio-income-note" class="holdings-note">Estimated dividends for the shares still held. Shares come from purchases minus sales. Gross is the forward annual dividend times those shares. Net uses the withholding rate in Settings. AUD amounts use a live exchange rate.</p>
+      <p id="portfolio-income-status" class="holdings-status" role="status"></p>
+      <div id="portfolio-income-summary" class="summary-cards holdings-summary"></div>
+      <div id="portfolio-income-table"></div>
+
+      <h3 class="section-title" id="portfolio-calendar-title">Dividend calendar</h3>
+      <p id="portfolio-calendar-note" class="holdings-note">Expected payments over the next 12 months, in AUD. Announced dates are already published. Projected dates repeat the recent payment cycle.</p>
+      <div id="portfolio-calendar"></div>
+
+      <div id="portfolio-purchases-container"></div>
     </div>
   </div>
 
@@ -263,10 +257,6 @@
     <button class="mobile-tab" data-view="portfolio" onclick="switchView('portfolio')">
       <span class="mobile-tab-icon">📊</span>
       <span>Portfolio</span>
-    </button>
-    <button class="mobile-tab" data-view="holdings" onclick="switchView('holdings')">
-      <span class="mobile-tab-icon">🏦</span>
-      <span>Holdings</span>
     </button>
     <button class="mobile-tab" data-view="dividends" onclick="switchView('dividends')">
       <span class="mobile-tab-icon">💰</span>
@@ -314,34 +304,6 @@
     <div class="modal-footer">
       <button class="btn-secondary" onclick="closeAddPurchaseModal()">Cancel</button>
       <button class="btn-primary" id="modal-submit-btn" onclick="submitAddPurchase()">Add Purchase</button>
-    </div>
-  </div>
-
-  <!-- Holding Modal -->
-  <div id="holding-overlay" class="modal-overlay hidden" onclick="closeHoldingModal()"></div>
-  <div id="holding-modal" class="modal hidden" role="dialog" aria-labelledby="holding-modal-title">
-    <div class="modal-header">
-      <h3 class="modal-title" id="holding-modal-title">Add holding</h3>
-      <button class="modal-close" onclick="closeHoldingModal()" aria-label="Close">×</button>
-    </div>
-    <div class="modal-body">
-      <div class="form-group">
-        <label class="form-label" for="holding-symbol">Ticker</label>
-        <div class="modal-search-wrap" id="holding-search-wrap">
-          <input type="text" id="holding-symbol" class="form-input" placeholder="KO, SAN.PA, SHEL.L…" autocomplete="off" spellcheck="false">
-          <div id="holding-suggestions" class="suggestions hidden"></div>
-        </div>
-      </div>
-      <div class="form-group">
-        <label class="form-label" for="holding-shares">Shares</label>
-        <input type="text" id="holding-shares" class="form-input" inputmode="decimal" placeholder="10 or 12.5" autocomplete="off">
-        <p class="holdings-note">Fractions are allowed. This is the number of shares you hold now, not a purchase amount.</p>
-      </div>
-      <div id="holding-error" class="modal-error hidden"></div>
-    </div>
-    <div class="modal-footer">
-      <button class="btn-secondary" onclick="closeHoldingModal()">Cancel</button>
-      <button class="btn-primary" id="holding-submit-btn" onclick="submitHolding()">Save holding</button>
     </div>
   </div>
 

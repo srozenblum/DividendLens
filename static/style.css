@@ -1837,8 +1837,27 @@ tr:hover .note-edit-icon { opacity: 1; }
 }
 tr:hover .ticker-goto-icon { opacity: 1; }
 
-/* ===== My Portfolio ===== */
+/* ===== Portfolio income ===== */
 .holdings-wide { max-width: 1180px; }
+.migration-notice {
+  display: flex;
+  align-items: flex-start;
+  justify-content: space-between;
+  gap: 12px;
+  background: rgba(234, 179, 8, 0.1);
+  border: 1px solid rgba(234, 179, 8, 0.35);
+  border-radius: var(--radius-sm);
+  padding: 12px 14px;
+  margin: -8px 0 20px;
+  color: var(--text);
+  font-size: 13px;
+  line-height: 1.45;
+}
+.migration-notice p { margin: 0; }
+#view-portfolio .section-title + .holdings-note { margin-top: 4px; }
+.migration-notice .wl-refresh-btn { flex: 0 0 auto; }
+.pnl-pos { color: var(--green); font-weight: 600; }
+.pnl-neg { color: var(--red); font-weight: 600; }
 .holdings-note {
   color: var(--text-muted);
   font-size: 12px;
@@ -1929,13 +1948,12 @@ tr:hover .ticker-goto-icon { opacity: 1; }
 }
 .cal-badge-announced { background: var(--green-dim); color: var(--green); }
 .cal-badge-projected { background: var(--gray-dim); color: var(--text-muted); }
-#holding-modal { overflow: visible; }
-#holding-suggestions { z-index: 20; }
-
 @media (max-width: 900px) {
   .cal-grid { grid-template-columns: repeat(2, 1fr); }
   .holdings-summary { grid-template-columns: repeat(2, 1fr); }
 }
 @media (max-width: 520px) {
   .cal-grid { grid-template-columns: 1fr; }
+  .migration-notice { flex-direction: column; }
+  #view-portfolio .view-header-right { width: 100%; }
 }

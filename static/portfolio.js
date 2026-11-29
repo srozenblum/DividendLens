@@ -1,10 +1,17 @@
-// My Portfolio. Holdings live in this browser only. Income is the forward
-// annual dividend per share times the shares, gross and net of the single
-// withholding rate. AUD amounts use the rate from /api/fx. A missing
-// figure is null, which the page shows as n/a.
+// Portfolio income from the purchase ledger. Shares still held are buys
+// minus sells. Income is the forward annual dividend per share times those
+// shares, gross and net of the single withholding rate. AUD amounts use the
+// rate from /api/fx. A missing figure is null, which the page shows as n/a.
+//
+// dlHoldings was a second share list. migrateHoldingsIntoLedger copies it
+// into the ledger once, then deletes the key.
 
 const HOLDINGS_STORAGE_KEY = 'dlHoldings';
+const LEDGER_STORAGE_KEY = 'portfolio';
+const MIGRATION_NOTICE_KEY = 'dlHoldingsNotice';
 const SHARES_MAX = 1000000000;
+// Positions smaller than this are float dust, not a real holding.
+const SHARE_DUST = 0.00005;
 const MONTH_NAMES = ['Jan', 'Feb', 'Mar', 'Apr', 'May', 'Jun', 'Jul', 'Aug', 'Sep', 'Oct', 'Nov', 'Dec'];
 const FREQUENCY_LABELS = { 12: 'Monthly', 4: 'Quarterly', 2: 'Semiannual', 1: 'Annual' };
 
@@ -34,18 +41,6 @@ function parseShares(value) {
   return rounded > 0 ? rounded : null;
 }
 
-function describeShares(value) {
-  const trimmed = String(value ?? '').trim();
-  if (!trimmed) return 'Enter the number of shares.';
-  const numeric = trimmed.replace(/,/g, '');
-  if (!/^\d+(\.\d+)?$/.test(numeric)) {
-    return 'Use a number greater than zero. Fractions are allowed, for example 12.5.';
-  }
-  if (Number(numeric) > SHARES_MAX) return 'That share count is too large.';
-  if (parseShares(trimmed) == null) return 'Enter a number of shares greater than zero.';
-  return null;
-}
-
 function readHoldings(storage) {
   try {
     const parsed = JSON.parse(storage.getItem(HOLDINGS_STORAGE_KEY) || '[]');
@@ -66,32 +61,276 @@ function readHoldings(storage) {
   }
 }
 
-function writeHoldings(storage, holdings) {
-  storage.setItem(HOLDINGS_STORAGE_KEY, JSON.stringify(holdings));
+// Records saved before sales existed have no type — those are buys.
+function isSale(t) {
+  return !!(t && t.type === 'sell');
 }
 
-function upsertHolding(storage, input) {
-  const symbol = normalizeSymbol(input && input.symbol);
-  if (!symbol) return { ok: false, error: 'Enter a ticker, for example KO or SAN.PA.' };
-  const message = describeShares(input && input.shares);
-  if (message) return { ok: false, error: message };
-  const shares = parseShares(input.shares);
-  const typedName = String((input && input.name) || '').trim().slice(0, 120);
-  const holdings = readHoldings(storage);
-  const index = holdings.findIndex(row => row.symbol === symbol);
-  const previous = index === -1 ? null : holdings[index];
-  const next = { symbol, shares, name: typedName || (previous && previous.name) || '' };
-  if (index === -1) holdings.push(next);
-  else holdings[index] = next;
-  writeHoldings(storage, holdings);
-  return { ok: true, holdings };
+function ledgerSymbolKey(symbol) {
+  const normalized = normalizeSymbol(symbol);
+  if (normalized) return normalized;
+  const text = String(symbol ?? '').trim();
+  return text || null;
 }
 
-function removeHolding(storage, symbol) {
-  const wanted = normalizeSymbol(symbol);
-  const holdings = readHoldings(storage).filter(row => row.symbol !== wanted);
-  writeHoldings(storage, holdings);
+function netShares(transactions) {
+  let n = 0;
+  for (const t of transactions || []) {
+    const shares = Number(t && t.shares);
+    if (!Number.isFinite(shares)) continue;
+    n += isSale(t) ? -shares : shares;
+  }
+  return n;
+}
+
+function isOpenShareCount(shares) {
+  return Number(shares) > SHARE_DUST;
+}
+
+function roundShares(value) {
+  const n = Number(value);
+  if (!Number.isFinite(n)) return null;
+  return Math.round(n * 1e6) / 1e6;
+}
+
+function sharesDiffer(left, right) {
+  const a = Number(left);
+  const b = Number(right);
+  if (!Number.isFinite(a) || !Number.isFinite(b)) return true;
+  return Math.abs(a - b) > SHARE_DUST;
+}
+
+function groupLedger(ledger) {
+  const groups = new Map();
+  for (const row of ledger || []) {
+    const symbol = ledgerSymbolKey(row && row.symbol);
+    if (!symbol) continue;
+    if (!groups.has(symbol)) groups.set(symbol, []);
+    groups.get(symbol).push(row);
+  }
+  return groups;
+}
+
+function holdingsFromLedger(ledger) {
+  const holdings = [];
+  for (const [symbol, rows] of groupLedger(ledger)) {
+    const remaining = netShares(rows);
+    if (!isOpenShareCount(remaining)) continue;
+    const shares = roundShares(remaining);
+    if (!isOpenShareCount(shares)) continue;
+    const buys = rows.filter(row => !isSale(row));
+    const named = [...buys].reverse().find(row => {
+      const name = String((row && row.companyName) || '').trim();
+      return name && name !== symbol;
+    });
+    const fallback = buys[0] || rows[0] || {};
+    const name = String((named && named.companyName) || fallback.companyName || '').trim();
+    holdings.push({
+      symbol,
+      shares,
+      name: name === symbol ? '' : name.slice(0, 120),
+    });
+  }
   return holdings;
+}
+
+function buyCost(row) {
+  if (!row || isSale(row)) return null;
+  const shares = Number(row.shares);
+  if (!Number.isFinite(shares) || shares <= 0) return null;
+  const amount = Number(row.amountEUR);
+  if (Number.isFinite(amount) && amount > 0) return amount;
+  const price = Number(row.pricePerShare);
+  if (Number.isFinite(price) && price > 0) return price * shares;
+  return null;
+}
+
+function positionCostBasis(transactions) {
+  const rows = transactions || [];
+  const buys = rows.filter(row => !isSale(row));
+  let cost = 0;
+  let pricedShares = 0;
+  let complete = buys.length > 0;
+  for (const buy of buys) {
+    const shares = Number(buy.shares);
+    const amount = buyCost(buy);
+    if (amount == null || !Number.isFinite(shares) || shares <= 0) {
+      complete = false;
+      continue;
+    }
+    cost += amount;
+    pricedShares += shares;
+  }
+  const remaining = netShares(rows);
+  if (!complete || !(pricedShares > 0)) {
+    return {
+      costKnown: false,
+      totalCost: null,
+      avgPrice: null,
+      remainingCost: null,
+      remainingShares: remaining,
+    };
+  }
+  const avg = cost / pricedShares;
+  return {
+    costKnown: true,
+    totalCost: cost,
+    avgPrice: avg,
+    remainingCost: isOpenShareCount(remaining) ? avg * remaining : 0,
+    remainingShares: remaining,
+  };
+}
+
+function positionPnl(avgPrice, remainingShares, marketPrice) {
+  const avg = Number(avgPrice);
+  const shares = Number(remainingShares);
+  const price = Number(marketPrice);
+  if (!Number.isFinite(avg) || avg <= 0) return null;
+  if (!isOpenShareCount(shares)) return null;
+  if (!Number.isFinite(price) || price <= 0) return null;
+  return (price - avg) * shares;
+}
+
+function formatPositionPnl(avgPrice, remainingShares, marketPrice, currency) {
+  const pnl = positionPnl(avgPrice, remainingShares, marketPrice);
+  if (pnl == null) return 'n/a';
+  const body = formatAmount(Math.abs(pnl), currency || null);
+  if (pnl < 0) return '−' + body;
+  if (pnl > 0) return '+' + body;
+  return body;
+}
+
+function readLedger(storage) {
+  const raw = storage.getItem(LEDGER_STORAGE_KEY);
+  if (raw == null || String(raw).trim() === '') return { ok: true, rows: [], raw: raw == null ? null : String(raw) };
+  try {
+    const parsed = JSON.parse(raw);
+    if (!Array.isArray(parsed)) return { ok: false, rows: null, raw: String(raw) };
+    return { ok: true, rows: parsed, raw: String(raw) };
+  } catch (err) {
+    return { ok: false, rows: null, raw: String(raw) };
+  }
+}
+
+function isoDate(value) {
+  const text = String(value || '');
+  if (/^\d{4}-\d{2}-\d{2}$/.test(text)) return text;
+  try {
+    return new Date().toISOString().slice(0, 10);
+  } catch (err) {
+    return '1970-01-01';
+  }
+}
+
+function importedPurchase(holding, date, id) {
+  const name = String(holding.name || '').trim().slice(0, 120);
+  return {
+    id: String(id),
+    symbol: holding.symbol,
+    companyName: name || holding.symbol,
+    sector: 'Other',
+    industry: '',
+    date: date,
+    amountEUR: null,
+    pricePerShare: null,
+    shares: holding.shares,
+    exactSharesProvided: true,
+    imported: true,
+  };
+}
+
+// Insert new rows without rewriting the bytes of the existing ledger.
+function appendLedgerRows(raw, rows) {
+  const addition = rows.map(row => JSON.stringify(row)).join(',');
+  if (!addition) return raw == null ? '[]' : String(raw);
+  if (raw == null || String(raw).trim() === '' || String(raw).trim() === '[]') {
+    return '[' + addition + ']';
+  }
+  const text = String(raw);
+  const end = text.lastIndexOf(']');
+  if (end < 0) return null;
+  const prefix = text.slice(0, end);
+  const sep = prefix.trim().endsWith('[') ? '' : ',';
+  const next = prefix + sep + addition + text.slice(end);
+  try {
+    const parsed = JSON.parse(next);
+    if (!Array.isArray(parsed) || parsed.length < rows.length) return null;
+    return next;
+  } catch (err) {
+    return null;
+  }
+}
+
+function readMigrationNotice(storage) {
+  try {
+    const parsed = JSON.parse(storage.getItem(MIGRATION_NOTICE_KEY) || 'null');
+    if (!Array.isArray(parsed)) return [];
+    const notice = [];
+    for (const row of parsed) {
+      const symbol = normalizeSymbol(row && row.symbol);
+      const ledgerShares = roundShares(row && row.ledgerShares);
+      const holdingShares = roundShares(row && row.holdingShares);
+      if (!symbol || ledgerShares == null || holdingShares == null) continue;
+      notice.push({ symbol, ledgerShares, holdingShares });
+    }
+    return notice;
+  } catch (err) {
+    return [];
+  }
+}
+
+function dismissMigrationNotice(storage) {
+  storage.removeItem(MIGRATION_NOTICE_KEY);
+}
+
+function migrateHoldingsIntoLedger(storage, options) {
+  const opts = options || {};
+  if (storage.getItem(HOLDINGS_STORAGE_KEY) == null) {
+    return { ok: true, imported: [], conflicts: [], skipped: true };
+  }
+  const ledger = readLedger(storage);
+  if (!ledger.ok) {
+    return { ok: false, imported: [], conflicts: [], skipped: true };
+  }
+  const today = isoDate(opts.today);
+  const groups = groupLedger(ledger.rows);
+  const imported = [];
+  const conflicts = [];
+  const purchases = [];
+  let seq = 0;
+  for (const holding of readHoldings(storage)) {
+    const rows = groups.get(holding.symbol) || [];
+    const net = netShares(rows);
+    if (!isOpenShareCount(net)) {
+      const id = typeof opts.idFor === 'function'
+        ? opts.idFor(holding, seq)
+        : 'import-' + holding.symbol + '-' + today.replace(/-/g, '') + '-' + seq;
+      const purchase = importedPurchase(holding, today, id);
+      purchases.push(purchase);
+      if (!groups.has(holding.symbol)) groups.set(holding.symbol, []);
+      groups.get(holding.symbol).push(purchase);
+      imported.push({ symbol: holding.symbol, shares: holding.shares });
+      seq += 1;
+    } else if (sharesDiffer(net, holding.shares)) {
+      conflicts.push({
+        symbol: holding.symbol,
+        ledgerShares: roundShares(net),
+        holdingShares: holding.shares,
+      });
+    }
+  }
+  if (purchases.length) {
+    const spliced = appendLedgerRows(ledger.raw, purchases);
+    if (spliced == null) {
+      storage.setItem(LEDGER_STORAGE_KEY, JSON.stringify(ledger.rows.concat(purchases)));
+    } else {
+      storage.setItem(LEDGER_STORAGE_KEY, spliced);
+    }
+  }
+  storage.removeItem(HOLDINGS_STORAGE_KEY);
+  if (conflicts.length) storage.setItem(MIGRATION_NOTICE_KEY, JSON.stringify(conflicts));
+  else storage.removeItem(MIGRATION_NOTICE_KEY);
+  return { ok: true, imported, conflicts, skipped: false };
 }
 
 function scaleByShares(amountPerShare, shares) {
@@ -308,7 +547,7 @@ function holdingsSummaryHTML(model) {
 function holdingsTableHTML(model) {
   const rows = model.rows || [];
   if (!rows.length) {
-    return '<p class="empty-state-view">Add a holding to see the dividend income it would pay you. You can also add one from the watchlist or from an analysis.</p>';
+    return '<p class="empty-state-view">No open positions. Estimated income uses the shares still held after buys and sells. Add a purchase to include a company.</p>';
   }
   const body = rows.map(row => {
     const cadence = frequencyLabel(row.frequency);
@@ -324,10 +563,6 @@ function holdingsTableHTML(model) {
       `<td class="num">${moneyLines(row.gross, row.currency, row.grossAud)}</td>` +
       `<td class="num">${moneyLines(row.net, row.currency, row.netAud)}</td>` +
       `<td class="num">${escapeHtml(formatYield(row.yieldPct))}</td>` +
-      `<td><div class="table-actions">` +
-      `<button class="table-btn-analyze" onclick="openHoldingModal('${escapeHtml(row.symbol)}')">Edit</button>` +
-      `<button class="table-btn-remove" title="Remove" onclick="removeHoldingFromPortfolio('${escapeHtml(row.symbol)}')">×</button>` +
-      `</div></td>` +
       `</tr>`
     );
   }).join('');
@@ -335,7 +570,7 @@ function holdingsTableHTML(model) {
     `<div class="table-wrap"><table class="data-table holdings-table">` +
     `<thead><tr>` +
     `<th>Holding</th><th>Shares</th><th>Market value</th>` +
-    `<th>Gross / year</th><th>Net / year</th><th>Yield</th><th></th>` +
+    `<th>Gross / year</th><th>Net / year</th><th>Yield</th>` +
     `</tr></thead><tbody>${body}</tbody></table></div>`
   );
 }
@@ -378,14 +613,24 @@ function calendarHTML(model) {
 if (typeof module !== 'undefined' && module.exports) {
   module.exports = {
     HOLDINGS_STORAGE_KEY,
+    LEDGER_STORAGE_KEY,
+    MIGRATION_NOTICE_KEY,
     SHARES_MAX,
+    SHARE_DUST,
     normalizeSymbol,
     parseShares,
-    describeShares,
     readHoldings,
-    writeHoldings,
-    upsertHolding,
-    removeHolding,
+    isSale,
+    ledgerSymbolKey,
+    netShares,
+    isOpenShareCount,
+    holdingsFromLedger,
+    positionCostBasis,
+    positionPnl,
+    formatPositionPnl,
+    readMigrationNotice,
+    dismissMigrationNotice,
+    migrateHoldingsIntoLedger,
     scaleByShares,
     convertMoney,
     yieldOnValue,
