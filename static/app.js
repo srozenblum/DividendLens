@@ -172,6 +172,7 @@ function getWithholdingTax() {
 function refreshWithholdingViews() {
   _renderDividendsFromCache();
   if (currentView === 'dividends') _renderDividendsTabContent();
+  if (document.getElementById('holdings-table')) renderMyPortfolio();
 }
 
 function onWithholdingTaxInput(val) {
@@ -324,6 +325,7 @@ function switchView(view) {
     renderWlTimestamp();
   }
   if (view === 'portfolio') renderPortfolio();
+  if (view === 'holdings') showHoldings();
   if (view === 'dividends') renderDividendsView();
 }
 
@@ -365,6 +367,14 @@ function updateWlBadge() {
   const count = getWatchlist().length;
   const badge = document.getElementById('wl-badge');
   if (badge) badge.textContent = count > 0 ? String(count) : '';
+}
+
+function updateHoldingsBadge() {
+  const badge = document.getElementById('holdings-badge');
+  if (!badge) return;
+  let count = 0;
+  try { count = readHoldings(localStorage).length; } catch (err) { count = 0; }
+  badge.textContent = count > 0 ? String(count) : '';
 }
 
 
@@ -630,6 +640,7 @@ function renderWatchlistTable() {
       `<td data-note-sym="${esc(item.symbol)}">${notePreviewHTML(item.notes || '', item.symbol)}</td>` +
       `<td><div class="table-actions">` +
       `<button class="table-btn-analyze" onclick="event.stopPropagation();analyzeStock('${esc(item.symbol)}')">Analyze</button>` +
+      `<button class="table-btn-hold" title="Add or edit shares in My Portfolio" onclick="event.stopPropagation();openHoldingFromList('${esc(item.symbol)}')">Hold</button>` +
       `<button class="table-btn-remove" title="Remove" onclick="event.stopPropagation();removeFromWatchlist('${esc(item.symbol)}')">×</button>` +
       `</div></td>` +
       `</tr>`
@@ -1436,6 +1447,9 @@ function renderResults(data) {
     `<h2 class="co-name">${esc(companyName)}</h2>` +
     `<button id="wl-btn" class="wl-star-btn ${inList ? 'in-list' : ''}" onclick="toggleWatchlist()" title="${inList ? 'Remove from watchlist' : 'Add to watchlist'}">` +
     (inList ? '★ In Watchlist' : '☆ Watchlist') +
+    `</button>` +
+    `<button class="wl-star-btn holding-add-btn" onclick="openHoldingFromAnalysis()" title="Set the number of shares in My Portfolio">` +
+    (isHolding(ticker) ? 'Edit holding' : '+ Portfolio') +
     `</button>` +
     `</div>` +
     `<div class="co-meta">` +
@@ -2598,6 +2612,295 @@ function exportSummaryCSV() {
 }
 
 
+// ===== My Portfolio =====
+
+let holdingQuotes = {};
+let holdingFx = {};
+let holdingsLoaded = false;
+let holdingsRefreshToken = 0;
+let holdingDraftName = '';
+let holdingSymbolLocked = false;
+let holdingsFailed = [];
+let holdingsFxMissing = [];
+let holdingsNetworkError = false;
+
+function isHolding(symbol) {
+  const wanted = normalizeSymbol(symbol);
+  if (!wanted) return false;
+  return readHoldings(localStorage).some(row => row.symbol === wanted);
+}
+
+function setHoldingsStatus(text) {
+  const el = document.getElementById('holdings-status');
+  if (el) el.textContent = text || '';
+}
+
+function renderHoldingsStatus() {
+  if (holdingsNetworkError) {
+    setHoldingsStatus('Could not refresh prices. Saved holdings are unchanged, and missing figures show as n/a.');
+    return;
+  }
+  const held = new Set(readHoldings(localStorage).map(row => row.symbol));
+  const failed = holdingsFailed.filter(symbol => held.has(symbol));
+  const notes = [];
+  if (failed.length) {
+    const noun = failed.length === 1 ? 'ticker' : 'tickers';
+    notes.push(failed.length + ' ' + noun + ' could not be refreshed (' + failed.join(', ') + ').');
+  }
+  if (holdingsFxMissing.length && held.size) {
+    notes.push('No AUD rate for ' + holdingsFxMissing.join(', ') + '.');
+  }
+  if (notes.length) notes.push('Missing figures show as n/a.');
+  setHoldingsStatus(notes.join(' '));
+}
+
+function syncAnalysisHoldingButton() {
+  const button = document.querySelector('.holding-add-btn');
+  if (!button || !currentTicker) return;
+  button.textContent = isHolding(currentTicker) ? 'Edit holding' : '+ Portfolio';
+}
+
+function showHoldings() {
+  renderMyPortfolio();
+  if (!holdingsLoaded) refreshHoldings();
+}
+
+function renderMyPortfolio() {
+  const summary = document.getElementById('holdings-summary');
+  const table = document.getElementById('holdings-table');
+  const calendar = document.getElementById('holdings-calendar');
+  if (!summary || !table || !calendar) return;
+  const holdings = readHoldings(localStorage);
+  const model = portfolioSnapshot(holdings, holdingQuotes, holdingFx, getWithholdingTax());
+  summary.innerHTML = holdingsSummaryHTML(model);
+  table.innerHTML = holdingsTableHTML(model);
+  calendar.innerHTML = calendarHTML(model);
+  renderHoldingsStatus();
+  const calendarTitle = document.querySelector('#view-holdings .section-title');
+  if (calendarTitle) calendarTitle.style.display = holdings.length ? '' : 'none';
+  const notes = document.querySelectorAll('#view-holdings .holdings-note');
+  if (notes[1]) notes[1].style.display = holdings.length ? '' : 'none';
+  updateHoldingsBadge();
+}
+
+function rememberHoldingNames(quotes) {
+  const holdings = readHoldings(localStorage);
+  let changed = false;
+  for (const holding of holdings) {
+    const quote = quotes[holding.symbol];
+    const name = quote && quote.companyName;
+    if (name && name !== holding.name) {
+      holding.name = String(name).slice(0, 120);
+      changed = true;
+    }
+  }
+  if (changed) writeHoldings(localStorage, holdings);
+}
+
+async function refreshHoldings() {
+  const btn = document.getElementById('holdings-refresh-btn');
+  const holdings = readHoldings(localStorage);
+  const token = ++holdingsRefreshToken;
+  if (!holdings.length) {
+    holdingQuotes = {};
+    holdingFx = {};
+    holdingsFailed = [];
+    holdingsFxMissing = [];
+    holdingsNetworkError = false;
+    holdingsLoaded = true;
+    const updated = document.getElementById('holdings-updated');
+    if (updated) updated.textContent = '';
+    setHoldingsStatus('');
+    renderMyPortfolio();
+    return;
+  }
+  if (btn) {
+    btn.disabled = true;
+    btn.textContent = '↻ Refreshing…';
+  }
+  setHoldingsStatus('');
+  const started = performance.now();
+  const failed = [];
+  const quotes = {};
+  let fxMissing = [];
+  try {
+    const res = await fetch('/api/watchlist', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({
+        symbols: holdings.map(row => row.symbol),
+        min_yield: getMinYield(),
+        max_per: getMaxPer(),
+      }),
+    });
+    if (!res.ok || !res.body) throw new Error('bad response');
+    await readNdjson(res.body, item => {
+      const symbol = String((item && item.data && item.data.ticker) || (item && item.symbol) || '').toUpperCase();
+      if (item && item.ok && item.data && symbol) quotes[symbol] = item.data;
+      else if (symbol) failed.push(symbol);
+    });
+    const currencies = [];
+    const seen = new Set();
+    for (const quote of Object.values(quotes)) {
+      const currency = quote.incomePlan && quote.incomePlan.currency;
+      if (currency && !seen.has(currency)) {
+        seen.add(currency);
+        currencies.push(currency);
+      }
+    }
+    let rates = {};
+    if (currencies.length) {
+      const fxRes = await fetch('/api/fx?currencies=' + encodeURIComponent(currencies.join(',')));
+      if (!fxRes.ok) throw new Error('fx');
+      const payload = await fxRes.json();
+      rates = payload && payload.rates ? payload.rates : {};
+      fxMissing = payload && Array.isArray(payload.missing) ? payload.missing : [];
+    }
+    if (token !== holdingsRefreshToken) return;
+    holdingQuotes = quotes;
+    holdingFx = rates;
+    holdingsFailed = failed;
+    holdingsFxMissing = fxMissing;
+    holdingsNetworkError = false;
+    holdingsLoaded = true;
+    rememberHoldingNames(quotes);
+    const seconds = ((performance.now() - started) / 1000).toFixed(1);
+    const updated = document.getElementById('holdings-updated');
+    if (updated) updated.textContent = 'Updated in ' + seconds + 's';
+  } catch (err) {
+    if (token !== holdingsRefreshToken) return;
+    holdingsNetworkError = true;
+  }
+  if (token !== holdingsRefreshToken) return;
+  if (btn) {
+    btn.disabled = false;
+    btn.textContent = '↻ Refresh';
+  }
+  renderMyPortfolio();
+}
+
+function openHoldingFromList(symbol) {
+  const item = getWatchlist().find(row => row.symbol === symbol);
+  openHoldingModal(symbol, item && item.name);
+}
+
+function openHoldingFromAnalysis() {
+  if (!currentTicker) return;
+  openHoldingModal(currentTicker, currentName || '');
+}
+
+function openHoldingModal(symbol, name) {
+  const wanted = normalizeSymbol(symbol);
+  const existing = wanted ? readHoldings(localStorage).find(row => row.symbol === wanted) : null;
+  holdingSymbolLocked = Boolean(existing || wanted);
+  holdingDraftName = (existing && existing.name) || name || '';
+  const title = document.getElementById('holding-modal-title');
+  const symbolInput = document.getElementById('holding-symbol');
+  const sharesInput = document.getElementById('holding-shares');
+  const error = document.getElementById('holding-error');
+  if (title) title.textContent = existing ? 'Edit holding' : 'Add holding';
+  if (symbolInput) {
+    symbolInput.value = wanted || '';
+    symbolInput.readOnly = holdingSymbolLocked;
+  }
+  if (sharesInput) sharesInput.value = existing ? formatShares(existing.shares) : '';
+  if (error) {
+    error.textContent = '';
+    error.classList.add('hidden');
+  }
+  hideHoldingSugg();
+  document.getElementById('holding-overlay').classList.remove('hidden');
+  document.getElementById('holding-modal').classList.remove('hidden');
+  if (sharesInput && holdingSymbolLocked) sharesInput.focus();
+  else if (symbolInput) symbolInput.focus();
+}
+
+function closeHoldingModal() {
+  const overlay = document.getElementById('holding-overlay');
+  const modal = document.getElementById('holding-modal');
+  if (overlay) overlay.classList.add('hidden');
+  if (modal) modal.classList.add('hidden');
+  hideHoldingSugg();
+}
+
+function showHoldingError(message) {
+  const error = document.getElementById('holding-error');
+  if (!error) return;
+  error.textContent = message;
+  error.classList.remove('hidden');
+}
+
+function submitHolding() {
+  const symbolInput = document.getElementById('holding-symbol');
+  const sharesInput = document.getElementById('holding-shares');
+  const symbol = symbolInput ? symbolInput.value : '';
+  const shares = sharesInput ? sharesInput.value : '';
+  const known = normalizeSymbol(symbol);
+  const previous = known ? readHoldings(localStorage).some(row => row.symbol === known) : false;
+  const result = upsertHolding(localStorage, {
+    symbol,
+    shares,
+    name: holdingDraftName,
+  });
+  if (!result.ok) {
+    showHoldingError(result.error);
+    return;
+  }
+  closeHoldingModal();
+  updateHoldingsBadge();
+  syncAnalysisHoldingButton();
+  if (!previous) refreshHoldings();
+  else renderMyPortfolio();
+}
+
+function removeHoldingFromPortfolio(symbol) {
+  const wanted = normalizeSymbol(symbol);
+  if (!wanted) return;
+  if (!confirm('Remove ' + wanted + ' from My Portfolio?')) return;
+  removeHolding(localStorage, wanted);
+  delete holdingQuotes[wanted];
+  syncAnalysisHoldingButton();
+  renderMyPortfolio();
+}
+
+function hideHoldingSugg() {
+  const el = document.getElementById('holding-suggestions');
+  if (el) el.classList.add('hidden');
+}
+
+function renderHoldingSugg(results) {
+  const el = document.getElementById('holding-suggestions');
+  if (!el || !results || !results.length) { hideHoldingSugg(); return; }
+  el.innerHTML = results.map(row =>
+    `<div class="suggestion-item" onclick="selectHoldingSugg('${esc(row.symbol)}','${esc(row.name || '')}')">` +
+    `<span class="sug-ticker">${esc(row.symbol)}</span>` +
+    `<span class="sug-name">${esc(row.name || '')}</span>` +
+    `<span class="sug-exchange">${esc(row.exchangeLabel || row.exchange || '')}</span>` +
+    `</div>`
+  ).join('');
+  el.classList.remove('hidden');
+}
+
+async function searchHoldingStocks(query) {
+  if (holdingSymbolLocked || !query.trim()) { hideHoldingSugg(); return; }
+  try {
+    const res = await fetch('/api/search?q=' + encodeURIComponent(query));
+    renderHoldingSugg(await res.json());
+  } catch (err) {
+    hideHoldingSugg();
+  }
+}
+
+function selectHoldingSugg(symbol, name) {
+  const input = document.getElementById('holding-symbol');
+  if (input) input.value = symbol;
+  holdingDraftName = name || '';
+  hideHoldingSugg();
+  const shares = document.getElementById('holding-shares');
+  if (shares) shares.focus();
+}
+
+
 // ===== Tooltip =====
 
 const globalTooltip = document.createElement('div');
@@ -2677,6 +2980,7 @@ document.addEventListener('click', e => {
   if (!e.target.closest('.home-pill')         && !e.target.closest('#suggestions'))       hideSugg();
   if (!e.target.closest('.nav-pill-wrap')     && !e.target.closest('#nav-suggestions'))   hideNavSugg();
   if (!e.target.closest('.modal-search-wrap') && !e.target.closest('#modal-suggestions')) hideModalSugg();
+  if (!e.target.closest('#holding-search-wrap') && !e.target.closest('#holding-suggestions')) hideHoldingSugg();
   if (!e.target.closest('#settings-btn')      && !e.target.closest('#settings-panel'))    closeSettings();
 });
 
@@ -2684,10 +2988,28 @@ document.addEventListener('keydown', e => {
   if (e.key === 'Escape') {
     closeAddPurchaseModal();
     closeSellModal();
+    closeHoldingModal();
   }
 });
 
 initSettings();
 populateWlSectorFilter();
 updateWlBadge();
+updateHoldingsBadge();
 migratePortfolioSectors();
+
+const debouncedHoldingSearch = debounce(searchHoldingStocks, 400);
+const holdingSymbolInput = document.getElementById('holding-symbol');
+if (holdingSymbolInput) {
+  holdingSymbolInput.addEventListener('input', e => {
+    if (holdingSymbolLocked) return;
+    holdingDraftName = '';
+    debouncedHoldingSearch(e.target.value);
+  });
+}
+const holdingSharesInput = document.getElementById('holding-shares');
+if (holdingSharesInput) {
+  holdingSharesInput.addEventListener('keydown', e => {
+    if (e.key === 'Enter') { e.preventDefault(); submitHolding(); }
+  });
+}
