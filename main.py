@@ -18,6 +18,7 @@ from yahoo_cache import (
     cached_cashflow,
     cached_dividend_date,
     cached_dividends,
+    cached_fx_pairs,
     cached_info,
     cached_price_history,
     cached_statements,
@@ -614,6 +615,13 @@ def _build_analysis(ticker: str, min_yield: float, max_per: float, fresh: bool =
             yield_summary = summarize_dividend_yields(divs, price, dividend_yield)
         except Exception:
             yield_summary = empty_yield_summary()
+        # Price, the forward dividend and the payment dates are already in
+        # `info` and `divs`. Building the income plan here does not fetch
+        # anything else, so a portfolio refresh stays on this light path.
+        try:
+            income_plan = dividend_income_plan(info, divs)
+        except Exception:
+            income_plan = empty_income_plan(info)
 
         full = {
             "companyName": info.get("longName") or info.get("shortName") or symbol.upper(),
@@ -663,10 +671,13 @@ def _build_analysis(ticker: str, min_yield: float, max_per: float, fresh: bool =
             "priceHistory": price_history,
             "scores": scores,
             "dividendTrend": dividend_trend,
+            "incomePlan": income_plan,
         }
         if include_history:
             return full
         # Every field the watchlist stores and re-scores from when the sliders move.
+        # incomePlan is the same object the portfolio uses, so a batch refresh
+        # does not need a second pass over the tickers.
         return {
             "companyName": full["companyName"],
             "ticker": full["ticker"],
@@ -676,6 +687,7 @@ def _build_analysis(ticker: str, min_yield: float, max_per: float, fresh: bool =
             "scoringInputs": full["scoringInputs"],
             "scores": full["scores"],
             "dividendTrend": full["dividendTrend"],
+            "incomePlan": full["incomePlan"],
         }
     except HTTPException:
         raise
@@ -1772,6 +1784,523 @@ async def dividends_received_endpoint(
         }
     except Exception:
         return {"symbol": symbol.upper(), "dividends": [], "totalReceived": 0.0, "currency": "USD"}
+
+
+# Quote currencies Yahoo prices in a minor unit. The dividendRate field on
+# those listings is usually in the major unit (pounds, not pence), while the
+# dividend history follows the quote. The scale converts one major unit into
+# quote units, and one quote unit into AUD is the major pair divided by it.
+_MINOR_QUOTE_UNITS = {
+    "GBp": ("GBP", 100),
+    "GBX": ("GBP", 100),
+    "ZAc": ("ZAR", 100),
+    "ZAC": ("ZAR", 100),
+}
+
+# Months between payments for the frequencies the history logic already names.
+_PAYMENT_MONTH_STEP = {12: 1, 4: 3, 2: 6, 1: 12}
+
+# A published ex-date this close to a projected one is the same payment.
+_ANNOUNCED_SNAP_DAYS = 45
+
+
+def empty_income_plan(info=None):
+    """Income plan with nothing known yet. Price and currency are kept when present."""
+    currency = None
+    price = None
+    if isinstance(info, dict):
+        raw_currency = info.get("currency")
+        currency = raw_currency if isinstance(raw_currency, str) and raw_currency.strip() else None
+        price = safe_float(info.get("currentPrice") or info.get("regularMarketPrice"))
+    return {
+        "currency": currency,
+        "price": price,
+        "annualDividendPerShare": None,
+        "frequency": None,
+        "months": [],
+        "payments": [],
+    }
+
+
+def major_currency(currency):
+    """(ISO code Yahoo's FX pair uses, quote units per one major unit).
+
+    AUD stays AUD. GBp is GBP with 100 pence to the pound. An unknown code
+    is used as-is, uppercased, with a scale of 1.
+    """
+    code = str(currency or "").strip()
+    if not code:
+        return None, 1
+    if code.upper() == "AUD":
+        return "AUD", 1
+    mapped = _MINOR_QUOTE_UNITS.get(code)
+    if mapped:
+        return mapped
+    return code.upper(), 1
+
+
+def quote_to_aud_rate(currency, pair_rates):
+    """AUD for one unit of the stock's quote currency.
+
+    `pair_rates` maps a major code to the AUD pair (GBP → AUD per pound).
+    A missing or non-positive pair is None. AUD is 1 and does not need a pair.
+    """
+    major, scale = major_currency(currency)
+    if major is None or scale <= 0:
+        return None
+    if major == "AUD":
+        return 1.0 / scale
+    if not isinstance(pair_rates, dict):
+        return None
+    rate = safe_float(pair_rates.get(major))
+    if rate is None or rate <= 0:
+        return None
+    return rate / scale
+
+
+def scale_by_shares(amount_per_share, shares):
+    """Amount for a holding. None when the amount or the share count is unusable."""
+    amount = safe_float(amount_per_share)
+    qty = safe_float(shares)
+    if amount is None or qty is None or amount < 0 or qty <= 0:
+        return None
+    return amount * qty
+
+
+def convert_money(amount, rate):
+    """Convert `amount` at `rate`. None when either side is missing."""
+    value = safe_float(amount)
+    fx = safe_float(rate)
+    if value is None or fx is None or fx <= 0:
+        return None
+    return value * fx
+
+
+def yield_on_value(annual_income, market_value):
+    """Annual income as a percent of market value. None when value is missing."""
+    income = safe_float(annual_income)
+    value = safe_float(market_value)
+    if income is None or value is None or value <= 0:
+        return None
+    return (income / value) * 100.0
+
+
+def aud_rates_for(currencies, fresh=False):
+    """AUD rate for each quote currency. Missing pairs are listed, not invented.
+
+    One download covers every major currency that is not already in the short
+    FX cache. AUD is 1. GBp is the pound pair divided by 100, so a price in
+    pence multiplies straight through.
+    """
+    codes = []
+    seen = set()
+    for raw in currencies or []:
+        code = str(raw or "").strip()
+        if not code or code in seen:
+            continue
+        seen.add(code)
+        codes.append(code)
+    majors = []
+    for code in codes:
+        major, _scale = major_currency(code)
+        if major and major != "AUD":
+            majors.append(major)
+    try:
+        pairs = cached_fx_pairs(majors, fresh=fresh)
+    except Exception:
+        pairs = {}
+    if not isinstance(pairs, dict):
+        pairs = {}
+    rates = {}
+    missing = []
+    for code in codes:
+        rate = quote_to_aud_rate(code, pairs)
+        if rate is None:
+            missing.append(code)
+        else:
+            rates[code] = rate
+    return {"quote": "AUD", "rates": rates, "missing": missing}
+
+
+def _add_months(day, months):
+    """Calendar date `months` ahead, clamped to the last day of the target month."""
+    import calendar as calendar_mod
+    month_index = day.month - 1 + int(months)
+    year = day.year + month_index // 12
+    month = month_index % 12 + 1
+    last = calendar_mod.monthrange(year, month)[1]
+    return datetime.date(year, month, min(day.day, last))
+
+
+def _month_key(day):
+    return f"{day.year:04d}-{day.month:02d}"
+
+
+def calendar_months(as_of=None, count=12):
+    """The next `count` calendar months, starting with the month of `as_of`."""
+    as_of = _as_of_date(as_of)
+    count = 12 if count is None else int(count)
+    if count < 1:
+        count = 1
+    first = as_of.replace(day=1)
+    return [_month_key(_add_months(first, offset)) for offset in range(count)]
+
+
+def _coerce_market_date(value):
+    """A Yahoo date field as a calendar date. Unix seconds are read in UTC."""
+    if value is None or value == "":
+        return None
+    if isinstance(value, datetime.datetime):
+        return value.date()
+    if isinstance(value, datetime.date):
+        return value
+    number = safe_float(value)
+    if number is not None and number > 10_000_000:
+        try:
+            return datetime.datetime.fromtimestamp(number, datetime.timezone.utc).date()
+        except (OverflowError, OSError, ValueError):
+            return None
+    text = str(value).strip()
+    if not text or text.lower() in {"nan", "none", "nat"}:
+        return None
+    try:
+        return datetime.datetime.strptime(text[:10], "%Y-%m-%d").date()
+    except ValueError:
+        return None
+
+
+def _quoted_yield_percent(info):
+    """The yield Yahoo published, as a percent. Independent of dividendRate / price."""
+    if not isinstance(info, dict):
+        return None
+    raw = safe_float(info.get("dividendYield"))
+    if raw is None or raw <= 0 or raw > 30:
+        return None
+    if raw < 0.50:
+        return raw * 100.0
+    return raw
+
+
+def _rate_is_major_unit(currency, rate, cycle_annual, info):
+    """True when dividendRate is in pounds (or rand) on a pence (or cents) quote.
+
+    The dividend history is in the quote currency. When that annualised total
+    is about 100 times dividendRate, the rate is in the major unit. The
+    published yield is the other check, for a listing with no history yet.
+    """
+    _major, scale = major_currency(currency)
+    if scale <= 1 or rate is None or rate <= 0:
+        return False
+    if cycle_annual and cycle_annual > 0 and cycle_annual / rate >= 20:
+        return True
+    price = None
+    if isinstance(info, dict):
+        price = safe_float(info.get("currentPrice") or info.get("regularMarketPrice"))
+    quoted = _quoted_yield_percent(info)
+    if price and price > 0 and quoted and quoted > 0:
+        implied = rate / price * 100.0
+        if implied > 0 and quoted / implied >= 20:
+            return True
+    return False
+
+
+def _frequency_hint(annual, last_amount):
+    """Payments per year implied by the forward rate and the last payment.
+
+    Used only when the history is too short for the gap logic. Within 20% of
+    1, 2, 4 or 12. Anything else is unknown.
+    """
+    annual = safe_float(annual)
+    last_amount = safe_float(last_amount)
+    if annual is None or last_amount is None or annual <= 0 or last_amount <= 0:
+        return None
+    ratio = annual / last_amount
+    best = None
+    best_error = None
+    for frequency in (1, 2, 4, 12):
+        error = abs(ratio - frequency) / frequency
+        if error <= 0.20 and (best_error is None or error < best_error):
+            best = frequency
+            best_error = error
+    return best
+
+
+def _cycle_annual(past_amounts, frequency):
+    if not past_amounts:
+        return None
+    if frequency and len(past_amounts) >= frequency:
+        return sum(past_amounts[-frequency:])
+    if frequency:
+        return past_amounts[-1] * frequency
+    return past_amounts[-1]
+
+
+def _forward_annual(info, cycle_annual, currency):
+    """Forward annual dividend per share, in the quote currency."""
+    rate = safe_float(info.get("dividendRate")) if isinstance(info, dict) else None
+    if rate is None or rate <= 0:
+        if cycle_annual and cycle_annual > 0:
+            return cycle_annual
+        return None
+    if _rate_is_major_unit(currency, rate, cycle_annual, info):
+        _major, scale = major_currency(currency)
+        rate = rate * scale
+    return rate
+
+
+def _resolved_frequency(regular, as_of, annual, latest_amount):
+    """Payments per year from the recent gaps, then from the forward rate."""
+    past = [ex_date for ex_date, _amount in regular if ex_date <= as_of]
+    if len(past) >= 2:
+        return _local_frequency(regular, as_of)
+    if len(regular) >= 2:
+        gaps = [(regular[index][0] - regular[index - 1][0]).days for index in range(1, len(regular))]
+        return _infer_frequency(gaps)
+    hinted = _frequency_hint(annual, latest_amount)
+    if hinted:
+        return hinted
+    if past or regular:
+        return 1
+    return None
+
+
+def _amounts_for_cycle(past, frequency, annual):
+    """(amount by calendar month, flat amount).
+
+    A flat dividend uses the forward rate split evenly, so a raise applies
+    to every payment that has not happened yet. Two unequal payments a half
+    year apart keep that interim and final, scaled to the forward annual
+    total, and each stays on its own month.
+    """
+    each = None
+    if annual and frequency and annual > 0:
+        each = annual / frequency
+    elif past and past[-1][1] > 0:
+        each = past[-1][1]
+    if frequency == 2 and len(past) >= 2:
+        older_date, older = past[-2]
+        _newer_date, newer = past[-1]
+        scale = max(abs(older), abs(newer), 0.0)
+        if scale > 0 and abs(newer - older) / scale > 0.15:
+            if annual and (older + newer) > 0:
+                weight = annual / (older + newer)
+                older *= weight
+                newer *= weight
+            return {
+                past[-2][0].month: older,
+                past[-1][0].month: newer,
+            }, None
+    return {}, each
+
+
+def _projected_dates(past, frequency, as_of, window):
+    """Future ex-dates on the recent cadence that fall in `window`.
+
+    A full cycle repeats each payment's month and day, so a March final
+    stays on its own day instead of drifting off the latest interim. A
+    shorter history steps forward from the last ex-date. A cycle that has
+    already been missed by more than one interval is not extended.
+    """
+    step = _PAYMENT_MONTH_STEP.get(frequency)
+    if not past or step is None or not window:
+        return []
+    anchor = past[-1][0]
+    period = _period_days(frequency)
+    if (as_of - anchor).days > period * 1.5 + 45:
+        return []
+    window_set = set(window)
+    dates = []
+    if len(past) >= frequency:
+        import calendar as calendar_mod
+        cycle = past[-frequency:]
+        for year in range(as_of.year, as_of.year + 3):
+            for ex_date, _amount in cycle:
+                last_day = calendar_mod.monthrange(year, ex_date.month)[1]
+                cursor = datetime.date(year, ex_date.month, min(ex_date.day, last_day))
+                if cursor < as_of:
+                    continue
+                if _month_key(cursor) not in window_set:
+                    continue
+                dates.append(cursor)
+    else:
+        for step_count in range(1, 36):
+            cursor = _add_months(anchor, step * step_count)
+            if cursor < as_of:
+                continue
+            if _month_key(cursor) not in window_set:
+                break
+            dates.append(cursor)
+    return sorted(set(dates))
+
+
+def _build_income_plan(info, divs, as_of, month_count):
+    plan = empty_income_plan(info)
+    window = calendar_months(as_of, month_count)
+    plan["months"] = window
+    try:
+        payments = [item for item in _dividend_payments(divs) if item[1] > 0]
+        regular, _period = _split_regular_payments(payments)
+    except Exception:
+        # A history that cannot be read still leaves the forward rate usable.
+        payments = []
+        regular = []
+    regular = sorted(regular, key=lambda item: item[0])
+    past = [item for item in regular if item[0] <= as_of]
+    past_amounts = [amount for _ex_date, amount in past]
+    latest_amount = past_amounts[-1] if past_amounts else None
+    currency = plan["currency"]
+    # Frequency from dates first, so the cycle total used to read dividendRate
+    # is in the quote currency. A one-payment history falls through to the rate.
+    frequency = None
+    if len(past) >= 2:
+        frequency = _local_frequency(regular, as_of)
+    elif len(regular) >= 2:
+        gaps = [(regular[index][0] - regular[index - 1][0]).days for index in range(1, len(regular))]
+        frequency = _infer_frequency(gaps)
+    annual = _forward_annual(info, _cycle_annual(past_amounts, frequency), currency)
+    if frequency is None:
+        frequency = _resolved_frequency(regular, as_of, annual, latest_amount)
+        if frequency and (annual is None or annual <= 0):
+            annual = _forward_annual(info, _cycle_annual(past_amounts, frequency), currency)
+    if annual is not None and annual > 0:
+        plan["annualDividendPerShare"] = round(annual, 6)
+    else:
+        annual = None
+    if frequency in _PAYMENT_MONTH_STEP:
+        plan["frequency"] = frequency
+    else:
+        frequency = None
+
+    dates = _projected_dates(past, frequency, as_of, window) if frequency else []
+    announced = _coerce_market_date(info.get("exDividendDate")) if isinstance(info, dict) else None
+    pay_date = _coerce_market_date(info.get("dividendDate")) if isinstance(info, dict) else None
+    if announced is not None and announced < as_of:
+        announced = None
+        pay_date = None
+    if pay_date is not None and announced is not None and pay_date < announced:
+        pay_date = None
+
+    # Each entry keeps the month the amount was estimated from, even if the
+    # published ex-date moves it by a couple of weeks.
+    entries = [{"ex": ex_date, "month_for_amount": ex_date.month, "status": "projected", "pay": None, "amount": None} for ex_date in dates]
+    if announced is not None:
+        nearest = None
+        if entries:
+            nearest = min(entries, key=lambda entry: abs((entry["ex"] - announced).days))
+        if nearest is not None and abs((nearest["ex"] - announced).days) <= _ANNOUNCED_SNAP_DAYS:
+            nearest["ex"] = announced
+            nearest["status"] = "announced"
+            nearest["pay"] = pay_date
+        elif _month_key(announced) in set(window):
+            entries.append({
+                "ex": announced,
+                "month_for_amount": announced.month,
+                "status": "announced",
+                "pay": pay_date,
+                "amount": None,
+            })
+    for ex_date, amount in regular:
+        if ex_date <= as_of or _month_key(ex_date) not in set(window):
+            continue
+        near = None
+        for entry in entries:
+            if abs((entry["ex"] - ex_date).days) <= 3:
+                near = entry
+                break
+        if near is not None:
+            near["ex"] = ex_date
+            near["status"] = "announced"
+            near["amount"] = amount
+        else:
+            entries.append({
+                "ex": ex_date,
+                "month_for_amount": ex_date.month,
+                "status": "announced",
+                "pay": None,
+                "amount": amount,
+            })
+
+    lag = None
+    if announced is not None and pay_date is not None:
+        lag_days = (pay_date - announced).days
+        if 0 <= lag_days <= 60:
+            lag = lag_days
+
+    by_month, flat_amount = _amounts_for_cycle(past, frequency, annual) if frequency else ({}, None)
+    window_set = set(window)
+    rows = []
+    seen = set()
+    for entry in sorted(entries, key=lambda item: item["ex"]):
+        ex_date = entry["ex"]
+        if ex_date in seen or ex_date < as_of:
+            continue
+        seen.add(ex_date)
+        amount = entry["amount"]
+        if amount is None:
+            amount = by_month.get(entry["month_for_amount"], flat_amount)
+        if amount is None or amount <= 0:
+            continue
+        paid = entry["pay"]
+        if paid is None and entry["status"] == "announced" and ex_date == announced:
+            paid = pay_date
+        if paid is None and lag is not None and entry["status"] == "projected":
+            paid = ex_date + datetime.timedelta(days=lag)
+        cash_day = paid or ex_date
+        month = _month_key(cash_day)
+        if month not in window_set:
+            month = _month_key(ex_date)
+        if month not in window_set:
+            continue
+        rows.append({
+            "exDate": ex_date.isoformat(),
+            "payDate": paid.isoformat() if isinstance(paid, datetime.date) else None,
+            "month": month,
+            "amountPerShare": round(float(amount), 6),
+            "status": entry["status"],
+        })
+    plan["payments"] = rows
+    return plan
+
+
+def dividend_income_plan(info, divs, as_of=None, months=12):
+    """Forward dividend per share and the payments expected over the next year.
+
+    The cadence is the same frequency logic the dividend history uses. A date
+    Yahoo has published (exDividendDate, and dividendDate when it is present)
+    is marked announced. Later dates are projected. Missing history or a
+    missing rate leaves those fields empty. This never raises.
+    """
+    info = info if isinstance(info, dict) else {}
+    try:
+        as_of = _as_of_date(as_of)
+        month_count = int(months) if months else 12
+    except (TypeError, ValueError):
+        return empty_income_plan(info)
+    if month_count < 1 or month_count > 24:
+        month_count = 12
+    try:
+        return _build_income_plan(info, divs, as_of, month_count)
+    except Exception:
+        plan = empty_income_plan(info)
+        try:
+            plan["months"] = calendar_months(as_of, month_count)
+        except Exception:
+            pass
+        return plan
+
+
+@app.get("/api/fx")
+async def fx_rates(currencies: str = "", fresh: bool = False):
+    """AUD per one unit of each quote currency. One cached download for the set.
+
+    `currencies` is comma-separated, for example USD,EUR,GBp. A code with no
+    pair is listed in `missing` and omitted from `rates`. AUD is always 1.
+    """
+    codes = [part.strip() for part in str(currencies or "").split(",") if part.strip()]
+    try:
+        return await asyncio.to_thread(aud_rates_for, codes, fresh)
+    except Exception:
+        return {"quote": "AUD", "rates": {}, "missing": codes}
 
 
 app.mount("/", StaticFiles(directory="static", html=True), name="static")

@@ -1,0 +1,334 @@
+"""Forward dividend income, AUD conversion, and withholding on a holding.
+
+Run: python tests/test_portfolio_income.py
+
+The annual figure is the forward dividend per share times the shares.
+Net uses the single withholding rate in static/withholding.js. A missing
+price, rate, or share count is n/a and does not raise.
+"""
+import json
+import subprocess
+import sys
+from pathlib import Path
+
+sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
+
+import main
+
+ROOT = Path(__file__).resolve().parents[1]
+
+
+def test_income_is_forward_dividend_times_shares():
+    assert abs(main.scale_by_shares(2.12, 10) - 21.2) < 1e-9
+    assert abs(main.scale_by_shares(2.12, 0.5) - 1.06) < 1e-9
+    # A fractional holding is a real quantity, not rounded away.
+    assert abs(main.scale_by_shares(1.5, 1 / 3) - 0.5) < 1e-9
+
+
+def test_income_rejects_missing_or_unusable_inputs():
+    assert main.scale_by_shares(None, 10) is None
+    assert main.scale_by_shares(2.0, None) is None
+    assert main.scale_by_shares(2.0, 0) is None
+    assert main.scale_by_shares(2.0, -4) is None
+    assert main.scale_by_shares(-1, 10) is None
+    assert main.scale_by_shares("nope", 10) is None
+    assert main.scale_by_shares(float("nan"), 10) is None
+
+
+def test_yield_is_income_over_market_value():
+    # 21.20 of dividends on 1,000 of stock is 2.12%.
+    assert abs(main.yield_on_value(21.2, 1000) - 2.12) < 1e-9
+    assert main.yield_on_value(None, 1000) is None
+    assert main.yield_on_value(21.2, None) is None
+    assert main.yield_on_value(21.2, 0) is None
+    assert main.yield_on_value(0, 1000) == 0
+
+
+def test_aud_conversion_uses_the_pair_and_pence():
+    pairs = {"USD": 1.50, "EUR": 1.64, "GBP": 1.97}
+    assert main.quote_to_aud_rate("USD", pairs) == 1.50
+    assert main.quote_to_aud_rate("EUR", pairs) == 1.64
+    assert main.quote_to_aud_rate("AUD", pairs) == 1.0
+    assert main.quote_to_aud_rate("aud", {}) == 1.0
+    # A London quote is in pence. One penny is a hundredth of the pound pair.
+    assert abs(main.quote_to_aud_rate("GBp", pairs) - 0.0197) < 1e-12
+    assert main.quote_to_aud_rate("CHF", pairs) is None
+    assert main.quote_to_aud_rate("", pairs) is None
+    assert main.quote_to_aud_rate("USD", None) is None
+    assert main.convert_money(100, 1.50) == 150
+    assert main.convert_money(None, 1.50) is None
+    assert main.convert_money(100, None) is None
+    assert main.convert_money(100, 0) is None
+
+
+def test_gbp_dividend_rate_is_scaled_into_pence():
+    """Shell-style quote: price and history in pence, dividendRate in pounds."""
+    info = {
+        "currency": "GBp",
+        "currentPrice": 3643.0,
+        "dividendRate": 1.19,
+        "dividendYield": 3.27,
+    }
+    # Four payments of about 29 pence. The rate 1.19 is £1.19, which is 119p.
+    divs = _series([(2026, 2, 19, 27.87), (2026, 5, 21, 29.18), (2026, 8, 13, 28.92), (2026, 11, 12, 29.82)])
+    plan = main.dividend_income_plan(info, divs, as_of="2026-11-29")
+    assert plan["currency"] == "GBp"
+    assert plan["price"] == 3643.0
+    assert abs(plan["annualDividendPerShare"] - 119.0) < 1e-6
+    assert plan["frequency"] == 4
+    # Ten shares: 1,190 pence gross, then the pence rate into AUD.
+    gross = main.scale_by_shares(plan["annualDividendPerShare"], 10)
+    assert abs(gross - 1190.0) < 1e-6
+    aud = main.convert_money(gross, main.quote_to_aud_rate("GBp", {"GBP": 1.97}))
+    assert abs(aud - 23.443) < 1e-6
+
+
+def test_forward_rate_wins_when_it_is_already_in_the_quote_currency():
+    info = {"currency": "USD", "currentPrice": 40.0, "dividendRate": 2.4, "dividendYield": 6.0}
+    divs = _series([(2026, 3, 15, 0.6), (2026, 6, 15, 0.6), (2026, 9, 15, 0.6)])
+    plan = main.dividend_income_plan(info, divs, as_of="2026-11-29")
+    assert plan["annualDividendPerShare"] == 2.4
+    assert plan["frequency"] == 4
+
+
+def test_missing_market_data_does_not_raise():
+    class Boom:
+        def __len__(self):
+            raise RuntimeError("history unavailable")
+
+        def items(self):
+            raise RuntimeError("history unavailable")
+
+    empty = main.dividend_income_plan(None, None, as_of="2026-11-29")
+    assert empty["annualDividendPerShare"] is None
+    assert empty["price"] is None
+    assert empty["payments"] == []
+    assert len(empty["months"]) == 12
+
+    rate_only = main.dividend_income_plan(
+        {"currency": "EUR", "currentPrice": 50.0, "dividendRate": 2.0},
+        None,
+        as_of="2026-11-29",
+    )
+    assert rate_only["annualDividendPerShare"] == 2.0
+    assert rate_only["price"] == 50.0
+    assert rate_only["payments"] == []
+
+    broken = main.dividend_income_plan({"currency": "USD", "dividendRate": 1.0}, Boom(), as_of="2026-11-29")
+    assert broken["annualDividendPerShare"] == 1.0
+    assert broken["payments"] == []
+
+    no_dividend = main.dividend_income_plan(
+        {"currency": "USD", "currentPrice": 10.0},
+        {},
+        as_of="2026-11-29",
+    )
+    assert no_dividend["annualDividendPerShare"] is None
+    assert no_dividend["price"] == 10.0
+    assert no_dividend["payments"] == []
+
+
+def test_withholding_net_uses_the_shared_rate():
+    """Net income goes through withholding.js, including the 0–50 clamp."""
+    script = r"""
+const { netOfWithholding } = require("./static/withholding.js");
+const {
+  holdingIncome,
+  portfolioSnapshot,
+  parseShares,
+  normalizeSymbol,
+  describeShares,
+  upsertHolding,
+  removeHolding,
+  readHoldings,
+  HOLDINGS_STORAGE_KEY,
+} = require("./static/portfolio.js");
+
+function store(initial) {
+  const data = Object.assign({}, initial || {});
+  return {
+    getItem(key) {
+      return Object.prototype.hasOwnProperty.call(data, key) ? data[key] : null;
+    },
+    setItem(key, value) { data[key] = String(value); },
+  };
+}
+
+const out = {
+  defaultOn100: netOfWithholding(100, undefined),
+  spainOn200: netOfWithholding(200, 19),
+  zero: netOfWithholding(100, 0),
+  cap: netOfWithholding(100, 60),
+  missingGross: netOfWithholding(null, 19),
+  junkGross: netOfWithholding("nope", 19),
+  holding: holdingIncome({
+    annualDividendPerShare: 2.4,
+    price: 40,
+    currency: "USD",
+    payments: [],
+  }, 10, 1.5, 19),
+  holdingMissingFx: holdingIncome({
+    annualDividendPerShare: 2.4,
+    price: 40,
+    currency: "USD",
+    payments: [],
+  }, 10, null, 19),
+  audHolding: holdingIncome({
+    annualDividendPerShare: 2,
+    price: 50,
+    currency: "AUD",
+    payments: [],
+  }, 4, null, 19),
+};
+
+out.shares = {
+  whole: parseShares("10"),
+  fraction: parseShares("12.5"),
+  commas: parseShares("1,000.25"),
+  rounded: parseShares("10.1234567"),
+  zero: parseShares("0"),
+  negative: parseShares("-2"),
+  blank: parseShares("  "),
+  junk: parseShares("10 shares"),
+  scientific: parseShares("1e2"),
+  huge: parseShares("1000000001"),
+};
+out.shareMessage = describeShares("nope");
+out.symbol = {
+  padded: normalizeSymbol(" ko "),
+  paris: normalizeSymbol("san.pa"),
+  path: normalizeSymbol("../etc"),
+  empty: normalizeSymbol(""),
+};
+
+const memory = store();
+const added = upsertHolding(memory, { symbol: "ko", shares: "10.5", name: "Coca-Cola" });
+const edited = upsertHolding(memory, { symbol: "KO", shares: 12, name: "" });
+const rejected = upsertHolding(memory, { symbol: "PEP", shares: "0" });
+const removed = removeHolding(memory, "KO");
+out.storage = {
+  added: added.ok,
+  editedShares: edited.holdings[0].shares,
+  keptName: edited.holdings[0].name,
+  rejected: rejected.error,
+  removed: removed.length,
+  corrupt: readHoldings(store({ [HOLDINGS_STORAGE_KEY]: "{" })).length,
+};
+
+const snap = portfolioSnapshot(
+  [{ symbol: "KO", shares: 10, name: "" }, { symbol: "SAN.PA", shares: 5, name: "Sanofi" }],
+  {
+    KO: { companyName: "Coca-Cola", incomePlan: {
+      currency: "USD", price: 40, annualDividendPerShare: 2.4, frequency: 4,
+      months: ["2026-11", "2026-12", "2027-01", "2027-02", "2027-03"],
+      payments: [
+        { exDate: "2026-12-01", payDate: "2026-12-16", month: "2026-12", amountPerShare: 0.6, status: "announced" },
+        { exDate: "2027-03-15", payDate: null, month: "2027-03", amountPerShare: 0.6, status: "projected" },
+      ],
+    }},
+  },
+  { USD: 1.5 },
+  19,
+);
+out.snapshot = {
+  names: snap.rows.map(row => row.name),
+  gross: snap.rows.map(row => row.gross),
+  totals: snap.totals,
+  december: snap.calendar.find(month => month.month === "2026-12"),
+  november: snap.calendar.find(month => month.month === "2026-11"),
+};
+process.stdout.write(JSON.stringify(out));
+"""
+    proc = subprocess.run(["node", "-e", script], capture_output=True, text=True, cwd=ROOT, check=False)
+    if proc.returncode != 0:
+        raise AssertionError(proc.stderr or proc.stdout)
+    result = json.loads(proc.stdout)
+    assert result["defaultOn100"] == 81
+    assert result["spainOn200"] == 162
+    assert result["zero"] == 100
+    # A typed 60 is kept as 50, so the net is half, not 40.
+    assert result["cap"] == 50
+    assert result["missingGross"] is None
+    assert result["junkGross"] is None
+
+    holding = result["holding"]
+    assert holding["gross"] == 24
+    assert holding["net"] == 19.44
+    assert holding["grossAud"] == 36
+    assert abs(holding["netAud"] - 29.16) < 1e-9
+    assert holding["value"] == 400
+    assert holding["valueAud"] == 600
+    assert holding["yieldPct"] == 6
+
+    missing = result["holdingMissingFx"]
+    assert missing["gross"] == 24
+    assert missing["grossAud"] is None
+    assert missing["netAud"] is None
+    assert missing["valueAud"] is None
+    # Yield does not need a rate. It is income over the price in the same currency.
+    assert missing["yieldPct"] == 6
+
+    aud = result["audHolding"]
+    assert aud["grossAud"] == 8
+    assert aud["valueAud"] == 200
+    assert abs(aud["net"] - 6.48) < 1e-9
+
+    shares = result["shares"]
+    assert shares["whole"] == 10
+    assert shares["fraction"] == 12.5
+    assert shares["commas"] == 1000.25
+    assert shares["rounded"] == 10.123457
+    assert shares["zero"] is None
+    assert shares["negative"] is None
+    assert shares["blank"] is None
+    assert shares["junk"] is None
+    assert shares["scientific"] is None
+    assert shares["huge"] is None
+    assert "12.5" in result["shareMessage"]
+    assert result["symbol"]["padded"] == "KO"
+    assert result["symbol"]["paris"] == "SAN.PA"
+    assert result["symbol"]["path"] is None
+    assert result["symbol"]["empty"] is None
+
+    stored = result["storage"]
+    assert stored["added"] is True
+    assert stored["editedShares"] == 12
+    assert stored["keptName"] == "Coca-Cola"
+    assert stored["rejected"]
+    assert stored["removed"] == 0
+    assert stored["corrupt"] == 0
+
+    # SAN.PA has no quote, so the portfolio totals stay n/a instead of a partial sum.
+    assert result["snapshot"]["names"] == ["Coca-Cola", "Sanofi"]
+    gross = result["snapshot"]["gross"]
+    assert abs(gross[0] - 24) < 1e-9
+    assert gross[1] is None
+    assert result["snapshot"]["totals"]["valueAud"] is None
+    assert result["snapshot"]["totals"]["grossAud"] is None
+    assert result["snapshot"]["totals"]["yieldPct"] is None
+    december = result["snapshot"]["december"]
+    assert december["payments"][0]["status"] == "announced"
+    assert december["payments"][0]["gross"] == 6
+    assert december["payments"][0]["grossAud"] == 9
+    assert abs(december["payments"][0]["netAud"] - 7.29) < 1e-9
+    assert result["snapshot"]["november"]["payments"] == []
+
+
+def _series(rows):
+    import datetime
+    divs = {}
+    for year, month, day, amount in rows:
+        divs[datetime.date(year, month, day)] = amount
+    return divs
+
+
+if __name__ == "__main__":
+    test_income_is_forward_dividend_times_shares()
+    test_income_rejects_missing_or_unusable_inputs()
+    test_yield_is_income_over_market_value()
+    test_aud_conversion_uses_the_pair_and_pence()
+    test_gbp_dividend_rate_is_scaled_into_pence()
+    test_forward_rate_wins_when_it_is_already_in_the_quote_currency()
+    test_missing_market_data_does_not_raise()
+    test_withholding_net_uses_the_shared_rate()
+    print("All portfolio income tests passed.")

@@ -160,9 +160,9 @@ body {
   border-bottom: 2px solid transparent;
   color: var(--text-muted);
   font-family: inherit;
-  font-size: 14px;
+  font-size: 13.5px;
   font-weight: 500;
-  padding: 0 14px;
+  padding: 0 10px;
   height: var(--navbar-h);
   cursor: pointer;
   display: flex;
@@ -1750,3 +1750,106 @@ tr:hover .note-edit-icon { opacity: 1; }
   vertical-align: middle;
 }
 tr:hover .ticker-goto-icon { opacity: 1; }
+
+/* ===== My Portfolio ===== */
+.holdings-wide { max-width: 1180px; }
+.holdings-note {
+  color: var(--text-muted);
+  font-size: 12px;
+  line-height: 1.5;
+  margin: -8px 0 16px;
+}
+.holdings-status {
+  margin: -4px 0 16px;
+  font-size: 12px;
+  line-height: 1.4;
+  color: var(--red);
+}
+.holdings-status:empty { display: none; }
+.holdings-summary { grid-template-columns: repeat(4, 1fr); }
+.holding-name {
+  color: var(--text-secondary);
+  font-size: 12px;
+  max-width: 220px;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.holding-cadence {
+  color: var(--text-muted);
+  font-size: 11px;
+}
+.holdings-table .num { white-space: nowrap; }
+.money-native { color: var(--text-secondary); }
+.money-aud { color: var(--text); font-weight: 600; }
+.table-btn-hold {
+  background: var(--green-dim);
+  color: var(--green);
+  border: none;
+  border-radius: 6px;
+  padding: 4px 10px;
+  font-size: 11px;
+  font-weight: 600;
+  font-family: inherit;
+  cursor: pointer;
+}
+.table-btn-hold:hover { background: rgba(34, 197, 94, 0.22); }
+.holding-add-btn { margin-left: 8px; }
+
+.cal-grid {
+  display: grid;
+  grid-template-columns: repeat(3, 1fr);
+  gap: 12px;
+}
+.cal-month {
+  background: var(--surface);
+  border: 1px solid var(--border);
+  border-radius: var(--radius-sm);
+  padding: 12px 14px;
+  min-height: 96px;
+}
+.cal-month-head {
+  display: flex;
+  justify-content: space-between;
+  gap: 8px;
+  align-items: baseline;
+  font-weight: 600;
+  font-size: 13px;
+  margin-bottom: 8px;
+}
+.cal-month-total {
+  font-weight: 600;
+  font-size: 12px;
+  text-align: right;
+  color: var(--text);
+}
+.cal-net { color: var(--text-muted); font-weight: 500; }
+.cal-empty { color: var(--text-dim); font-size: 12px; }
+.cal-pay { margin-top: 8px; }
+.cal-pay-main {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+}
+.cal-pay-money { margin-top: 2px; }
+.cal-pay-when { color: var(--text-muted); font-size: 11px; }
+.cal-badge {
+  font-size: 10px;
+  font-weight: 700;
+  letter-spacing: 0.04em;
+  text-transform: uppercase;
+  border-radius: 100px;
+  padding: 1px 6px;
+}
+.cal-badge-announced { background: var(--green-dim); color: var(--green); }
+.cal-badge-projected { background: var(--gray-dim); color: var(--text-muted); }
+#holding-modal { overflow: visible; }
+#holding-suggestions { z-index: 20; }
+
+@media (max-width: 900px) {
+  .cal-grid { grid-template-columns: repeat(2, 1fr); }
+  .holdings-summary { grid-template-columns: repeat(2, 1fr); }
+}
+@media (max-width: 520px) {
+  .cal-grid { grid-template-columns: 1fr; }
+}

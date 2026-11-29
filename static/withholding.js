@@ -35,6 +35,17 @@ function writeWithholdingTax(value, storage) {
   return normalized;
 }
 
+// Gross dividend after the single withholding rate. A rate above 50 is
+// kept at 50, same as the settings field, so the net figure cannot use a
+// different number from the one on screen. Missing input is null.
+function netOfWithholding(gross, rate) {
+  if (gross == null || gross === '') return null;
+  const amount = typeof gross === 'number' ? gross : Number(String(gross).trim());
+  if (!Number.isFinite(amount) || amount < 0) return null;
+  const tax = normalizeWithholdingTax(rate);
+  return amount * (1 - tax / 100);
+}
+
 if (typeof module !== 'undefined' && module.exports) {
   module.exports = {
     WITHHOLDING_TAX_DEFAULT,
@@ -44,5 +55,6 @@ if (typeof module !== 'undefined' && module.exports) {
     normalizeWithholdingTax,
     readWithholdingTax,
     writeWithholdingTax,
+    netOfWithholding,
   };
 }
