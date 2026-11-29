@@ -1,0 +1,287 @@
+"""Recommendation history: refresh changes only, no slider entries, dedupe, cap.
+
+Run: python tests/test_rec_history.py
+
+The rules live in static/recHistory.js. This file loads that module in Node
+and checks the cases the watchlist depends on. pytest is not required.
+"""
+import json
+import subprocess
+from pathlib import Path
+
+ROOT = Path(__file__).resolve().parents[1]
+
+
+def _run_js():
+    script = r"""
+const fs = require("fs");
+const hist = require("./static/recHistory.js");
+const { recommendationForItem } = require("./static/scoring.js");
+const app = fs.readFileSync("./static/app.js", "utf8");
+
+function body(name) {
+  const lines = app.split(/\r?\n/);
+  const start = lines.findIndex((line) => line.startsWith("function " + name));
+  if (start < 0) throw new Error("missing " + name);
+  const out = [lines[start]];
+  for (let i = start + 1; i < lines.length; i++) {
+    if (lines[i].startsWith("function ") || lines[i].startsWith("async function ")) break;
+    out.push(lines[i]);
+  }
+  return out.join("\n");
+}
+
+const row = {
+  symbol: "T",
+  hasScoreInputs: true,
+  sector: "Communication Services",
+  industry: "Telecom Services",
+  per: 12.4,
+  divYield: 4.78,
+  debtToEbitda: 2.1,
+  priceToBook: 1.47,
+  payoutRatio: 50,
+  recommendation: "strong_buy",
+};
+
+const raised = Object.assign({}, row, { divYield: 6.5 });
+const atFour = recommendationForItem(row, 4, 15);
+const atFive = recommendationForItem(row, 5, 15);
+const raisedAtFive = recommendationForItem(raised, 5, 15);
+
+const unchangedRefresh = hist.recordRefreshedRecommendation({}, {
+  source: "refresh",
+  previousItem: row,
+  nextItem: Object.assign({}, row),
+  minYield: 5,
+  maxPer: 15,
+  date: "2026-11-29",
+  scorer: recommendationForItem,
+});
+
+const realChange = hist.recordRefreshedRecommendation({}, {
+  source: "refresh",
+  previousItem: row,
+  nextItem: raised,
+  minYield: 5,
+  maxPer: 15,
+  date: "2026-11-29",
+  scorer: recommendationForItem,
+});
+
+const slider = hist.applyRecommendationHistory({}, {
+  symbol: "T",
+  source: "slider",
+  previousLabel: "buy",
+  nextLabel: "strong_buy",
+  date: "2026-11-29",
+  metrics: { forwardYield: 6.5, per: 12.4, minYield: 5, maxPer: 15 },
+});
+
+const sameLabel = hist.applyRecommendationHistory({}, {
+  symbol: "T",
+  source: "refresh",
+  previousLabel: "buy",
+  nextLabel: "buy",
+  date: "2026-11-29",
+});
+
+const noPrior = hist.applyRecommendationHistory({}, {
+  symbol: "T",
+  source: "refresh",
+  previousLabel: "",
+  nextLabel: "buy",
+  date: "2026-11-29",
+});
+
+let history = realChange.history;
+const duplicate = hist.applyRecommendationHistory(history, {
+  symbol: "t",
+  source: "refresh",
+  previousLabel: "buy",
+  nextLabel: "strong_buy",
+  date: "2026-11-29",
+  metrics: { forwardYield: 6.5, per: 12.4, minYield: 5, maxPer: 15 },
+});
+const laterSameDay = hist.applyRecommendationHistory(history, {
+  symbol: "T",
+  source: "refresh",
+  previousLabel: "strong_buy",
+  nextLabel: "neutral",
+  date: "2026-11-29",
+  metrics: { forwardYield: 3, per: 12.4, minYield: 5, maxPer: 15 },
+});
+const nextDay = hist.applyRecommendationHistory(history, {
+  symbol: "T",
+  source: "refresh",
+  previousLabel: "buy",
+  nextLabel: "strong_buy",
+  date: "2026-11-30",
+  metrics: { forwardYield: 6.5, per: 12.4, minYield: 5, maxPer: 15 },
+});
+
+let capped = {};
+for (let day = 1; day <= 25; day++) {
+  const date = "2026-01-" + String(day).padStart(2, "0");
+  const step = hist.applyRecommendationHistory(capped, {
+    symbol: "SAN.MC",
+    source: "refresh",
+    previousLabel: "neutral",
+    nextLabel: "buy",
+    date,
+    metrics: { forwardYield: 4, per: 10, minYield: 4, maxPer: 15, dividendCut: false },
+  });
+  capped = step.history;
+}
+
+const pruned = hist.pruneRecommendationHistory({
+  T: [{ date: "2026-11-29", from: "buy", to: "strong_buy", metrics: {} }],
+  "SAN.MC": [{ date: "2026-11-29", from: "neutral", to: "buy", metrics: {} }],
+  GONE: [{ date: "2026-11-29", from: "buy", to: "neutral", metrics: {} }],
+}, ["t", "SAN.MC"]);
+
+const forgotten = hist.forgetRecommendationHistory(pruned, "SAN.MC");
+const dirty = hist.applyRecommendationHistory({}, {
+  symbol: " CS.PA ",
+  source: "refresh",
+  previousLabel: "neutral",
+  nextLabel: "buy",
+  date: "2026-11-29",
+  metrics: { forwardYield: "5.06", per: "nope", minYield: 4, maxPer: 15, dividendCut: "yes", extra: 1 },
+});
+
+const latest = hist.latestRecommendationChange({
+  T: [
+    { date: "2026-11-26", from: "buy", to: "strong_buy", metrics: {} },
+    { date: "2026-11-20", from: "neutral", to: "buy", metrics: {} },
+  ],
+}, "T");
+
+const phrase = hist.formatRecommendationChange(
+  { date: "2026-11-26", from: "buy", to: "strong_buy" },
+  "2026-11-29",
+);
+
+const thresholds = body("onThresholdsChanged()");
+const refresh = body("applyWatchlistRefresh(symbol, data)");
+const table = body("renderWatchlistTable()");
+const analysis = body("renderResults(data)");
+
+process.stdout.write(JSON.stringify({
+  atFour,
+  atFive,
+  raisedAtFive,
+  unchanged: unchangedRefresh.reason,
+  unchangedCount: Object.keys(unchangedRefresh.history).length,
+  realReason: realChange.reason,
+  realEntry: (realChange.history.T || [])[0] || null,
+  slider: slider.reason,
+  sliderCount: Object.keys(slider.history).length,
+  sameLabel: sameLabel.reason,
+  noPrior: noPrior.reason,
+  duplicate: duplicate.reason,
+  duplicateCount: (duplicate.history.T || []).length,
+  laterCount: (laterSameDay.history.T || []).length,
+  laterTo: (laterSameDay.history.T || []).map((e) => e.to),
+  nextDayCount: (nextDay.history.T || []).length,
+  capLength: (capped["SAN.MC"] || []).length,
+  capFirst: ((capped["SAN.MC"] || [])[0] || {}).date || null,
+  capLast: ((capped["SAN.MC"] || []).slice(-1)[0] || {}).date || null,
+  prunedKeys: Object.keys(pruned).sort(),
+  forgottenKeys: Object.keys(forgotten).sort(),
+  cleared: hist.clearRecommendationHistory(),
+  dirtyKey: Object.keys(dirty.history),
+  dirtyMetrics: ((dirty.history["CS.PA"] || [])[0] || {}).metrics || null,
+  phrase,
+  latestOutOfOrder: latest && latest.date,
+  today: hist.historyAgeText("2026-11-29", "2026-11-29"),
+  yesterday: hist.historyAgeText("2026-11-28", "2026-11-29"),
+  thresholdsRecords: thresholds.includes("recordRefreshedRecommendation"),
+  refreshRecords: refresh.includes("recordRefreshedRecommendation"),
+  refreshSource: refresh.includes('source: "refresh"') || refresh.includes("source: 'refresh'"),
+  tableHasTrailingHeader: table.includes("Trailing 12M Yield"),
+  tableHasForward: table.includes("Forward Yield"),
+  tableHasRatioHelper: table.includes("ratioCellHTML"),
+  analysisHasTrailing: analysis.includes("Trailing 12M Yield"),
+  analysisGreys: analysis.includes("metric-unused"),
+}));
+"""
+    proc = subprocess.run(
+        ["node", "-e", script],
+        capture_output=True,
+        text=True,
+        cwd=ROOT,
+        check=False,
+    )
+    if proc.returncode != 0:
+        raise AssertionError(proc.stderr or proc.stdout)
+    return json.loads(proc.stdout)
+
+
+def test_history_rules():
+    result = _run_js()
+    # 4.78% is a strong buy at a 4% floor and only a buy once the floor is 5%.
+    assert result["atFour"] == "strong_buy"
+    assert result["atFive"] == "buy"
+    assert result["raisedAtFive"] == "strong_buy"
+
+    # Refreshing the same figures at the new floor does not invent a change.
+    # The stored snapshot still says strong_buy; the row on screen already says buy.
+    assert result["unchanged"] == "unchanged"
+    assert result["unchangedCount"] == 0
+
+    assert result["realReason"] == "recorded"
+    entry = result["realEntry"]
+    assert entry["date"] == "2026-11-29"
+    assert entry["from"] == "buy"
+    assert entry["to"] == "strong_buy"
+    assert entry["metrics"]["forwardYield"] == 6.5
+    assert entry["metrics"]["per"] == 12.4
+    assert entry["metrics"]["minYield"] == 5
+    assert entry["metrics"]["maxPer"] == 15
+
+    assert result["slider"] == "not_refresh"
+    assert result["sliderCount"] == 0
+    assert result["sameLabel"] == "unchanged"
+    assert result["noPrior"] == "no_label"
+
+    assert result["duplicate"] == "duplicate"
+    assert result["duplicateCount"] == 1
+    assert result["laterCount"] == 2
+    assert result["laterTo"] == ["strong_buy", "neutral"]
+    assert result["nextDayCount"] == 2
+
+    assert result["capLength"] == 20
+    assert result["capFirst"] == "2026-01-06"
+    assert result["capLast"] == "2026-01-25"
+
+    assert result["prunedKeys"] == ["SAN.MC", "T"]
+    assert result["forgottenKeys"] == ["T"]
+    assert result["cleared"] == {}
+
+    assert result["dirtyKey"] == ["CS.PA"]
+    metrics = result["dirtyMetrics"]
+    assert metrics["forwardYield"] == 5.06
+    assert metrics["per"] is None
+    assert metrics["minYield"] == 4
+    assert metrics["dividendCut"] is False
+    assert "extra" not in metrics
+
+    assert result["phrase"] == "Buy -> Strong Buy, 3 days ago"
+    assert result["latestOutOfOrder"] == "2026-11-26"
+    assert result["today"] == "today"
+    assert result["yesterday"] == "1 day ago"
+
+    assert result["thresholdsRecords"] is False
+    assert result["refreshRecords"] is True
+    assert result["refreshSource"] is True
+    assert result["tableHasTrailingHeader"] is False
+    assert result["tableHasForward"] is True
+    assert result["tableHasRatioHelper"] is True
+    assert result["analysisHasTrailing"] is True
+    assert result["analysisGreys"] is True
+
+
+if __name__ == "__main__":
+    test_history_rules()
+    print("All recommendation history tests passed.")

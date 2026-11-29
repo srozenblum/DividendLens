@@ -113,6 +113,12 @@
         <p style="font-size:11px;color:var(--text-muted);margin-top:6px;font-style:italic;">Default 19% (Spain standard rate). Adjust based on your broker statements.</p>
       </div>
     </div>
+
+    <div class="settings-section">
+      <span class="settings-label">Recommendation history</span>
+      <p class="settings-sublabel">A watchlist refresh records a recommendation when it changes. Moving the yield or P/E sliders does not.</p>
+      <button type="button" class="reset-defaults-btn" onclick="clearAllRecHistory()">Clear history</button>
+    </div>
   </div>
 
   <!-- ===== View: Analyze ===== -->
@@ -368,6 +374,7 @@
   </div>
 
   <script src="scoring.js"></script>
+  <script src="recHistory.js"></script>
   <script src="withholding.js"></script>
   <script src="portfolio.js"></script>
   <script src="app.js"></script>
