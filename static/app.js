@@ -175,7 +175,7 @@ function getWithholdingTax() {
 function refreshWithholdingViews() {
   _renderDividendsFromCache();
   if (currentView === 'dividends') _renderDividendsTabContent();
-  if (document.getElementById('holdings-table')) renderMyPortfolio();
+  if (document.getElementById('portfolio-income-summary')) renderPortfolioIncome();
 }
 
 function onWithholdingTaxInput(val) {
@@ -328,7 +328,6 @@ function switchView(view) {
     renderWlTimestamp();
   }
   if (view === 'portfolio') renderPortfolio();
-  if (view === 'holdings') showHoldings();
   if (view === 'dividends') renderDividendsView();
 }
 
@@ -371,15 +370,6 @@ function updateWlBadge() {
   const badge = document.getElementById('wl-badge');
   if (badge) badge.textContent = count > 0 ? String(count) : '';
 }
-
-function updateHoldingsBadge() {
-  const badge = document.getElementById('holdings-badge');
-  if (!badge) return;
-  let count = 0;
-  try { count = readHoldings(localStorage).length; } catch (err) { count = 0; }
-  badge.textContent = count > 0 ? String(count) : '';
-}
-
 
 // ===== Sector mapping =====
 
@@ -688,7 +678,7 @@ function renderWatchlistTable() {
       `<td data-note-sym="${esc(item.symbol)}">${notePreviewHTML(item.notes || '', item.symbol)}</td>` +
       `<td><div class="table-actions">` +
       `<button class="table-btn-analyze" onclick="event.stopPropagation();analyzeStock('${esc(item.symbol)}')">Analyze</button>` +
-      `<button class="table-btn-hold" title="Add or edit shares in My Portfolio" onclick="event.stopPropagation();openHoldingFromList('${esc(item.symbol)}')">Hold</button>` +
+      `<button class="table-btn-hold" title="Record a purchase in your portfolio" onclick="event.stopPropagation();openPurchaseFromList('${esc(item.symbol)}')">Hold</button>` +
       `<button class="table-btn-remove" title="Remove" onclick="event.stopPropagation();removeFromWatchlist('${esc(item.symbol)}')">×</button>` +
       `</div></td>` +
       `</tr>`
@@ -1646,8 +1636,8 @@ function renderResults(data) {
     `<button id="wl-btn" class="wl-star-btn ${inList ? 'in-list' : ''}" onclick="toggleWatchlist()" title="${inList ? 'Remove from watchlist' : 'Add to watchlist'}">` +
     (inList ? '★ In Watchlist' : '☆ Watchlist') +
     `</button>` +
-    `<button class="wl-star-btn holding-add-btn" onclick="openHoldingFromAnalysis()" title="Set the number of shares in My Portfolio">` +
-    (isHolding(ticker) ? 'Edit holding' : '+ Portfolio') +
+    `<button class="wl-star-btn holding-add-btn" onclick="openPurchaseFromAnalysis()" title="Record a purchase in your portfolio">` +
+    `+ Portfolio` +
     `</button>` +
     `</div>` +
     `<div class="co-meta">` +
@@ -1770,22 +1760,6 @@ function savePortfolio(portfolio) {
   localStorage.setItem('portfolio', JSON.stringify(portfolio));
 }
 
-// Records saved before sales existed have no type — those are buys.
-function isSale(t) {
-  return !!(t && t.type === 'sell');
-}
-
-// Positions smaller than this are float dust, not a real holding.
-const SHARE_DUST = 0.00005;
-
-function netShares(transactions) {
-  let n = 0;
-  for (const t of transactions) {
-    n += isSale(t) ? -Number(t.shares) : Number(t.shares);
-  }
-  return n;
-}
-
 // Buys settle before sells on the same day, so a same-day round trip is valid.
 function holdingsStayNonNegative(transactions) {
   const events = transactions.map(t => ({
@@ -1805,27 +1779,28 @@ function holdingsStayNonNegative(transactions) {
 function positionSummaries(portfolio) {
   const bySymbol = {};
   for (const t of portfolio) {
-    if (!bySymbol[t.symbol]) bySymbol[t.symbol] = [];
-    bySymbol[t.symbol].push(t);
+    const key = ledgerSymbolKey(t.symbol);
+    if (!key) continue;
+    if (!bySymbol[key]) bySymbol[key] = [];
+    bySymbol[key].push(t);
   }
   return Object.keys(bySymbol).map(symbol => {
     const txns = bySymbol[symbol];
     const buys = txns.filter(t => !isSale(t));
     const meta = buys[0] || txns[0];
-    const totalSharesBought = buys.reduce((s, p) => s + Number(p.shares), 0);
-    const totalCost = buys.reduce((s, p) => s + Number(p.amountEUR || 0), 0);
     const remaining = netShares(txns);
-    const open = remaining > SHARE_DUST;
-    const avg = totalSharesBought > 0 ? totalCost / totalSharesBought : 0;
+    const open = isOpenShareCount(remaining);
+    const basis = positionCostBasis(txns);
     return {
       symbol,
       companyName: meta.companyName,
       sector: meta.sector,
       industry: meta.industry || '',
-      totalCost,
+      totalCost: basis.totalCost,
       remainingShares: remaining,
-      remainingCost: open ? avg * remaining : 0,
-      avgPrice: avg,
+      remainingCost: basis.remainingCost,
+      avgPrice: basis.avgPrice,
+      costKnown: basis.costKnown && open,
       purchases: buys.length,
       closed: !open,
       transactions: txns,
@@ -1838,15 +1813,17 @@ function positionSummaries(portfolio) {
 function dividendCompanies(portfolio) {
   const map = {};
   for (const p of portfolio) {
-    if (!map[p.symbol]) {
-      map[p.symbol] = {
-        symbol: p.symbol,
+    const symbol = ledgerSymbolKey(p.symbol);
+    if (!symbol) continue;
+    if (!map[symbol]) {
+      map[symbol] = {
+        symbol,
         companyName: p.companyName,
         sector: p.sector || '',
         transactions: [],
       };
     }
-    const co = map[p.symbol];
+    const co = map[symbol];
     if (!isSale(p)) {
       if (p.companyName) co.companyName = p.companyName;
       if (p.sector) co.sector = p.sector;
@@ -1897,6 +1874,28 @@ const formatDate = (dateStr) => {
 
 // ===== Portfolio Render =====
 
+function formatLedgerMoney(value, fmt) {
+  if (value == null || value === '') return 'n/a';
+  const n = Number(value);
+  if (!Number.isFinite(n)) return 'n/a';
+  return fmt(n);
+}
+
+function marketPriceFor(symbol) {
+  const quote = holdingQuotes[ledgerSymbolKey(symbol)];
+  const price = quote && quote.incomePlan ? Number(quote.incomePlan.price) : NaN;
+  return Number.isFinite(price) && price > 0 ? price : null;
+}
+
+// The portfolio currency setting changes the symbol only. P&L uses that same
+// symbol, because the purchase price was stored in the quote's own units.
+function portfolioCurrencyCode() {
+  const symbol = getCurrencySymbol();
+  if (symbol === '$') return 'USD';
+  if (symbol === '£') return 'GBP';
+  return 'EUR';
+}
+
 let purchaseDateSortDir = -1; // -1 desc, 1 asc
 let portfolioSearchQuery = '';
 let portfolioSectorFilter = '';
@@ -1940,14 +1939,26 @@ function _renderDividendsFromCache() {
 }
 
 function renderPortfolio() {
+  paintPortfolio();
+  if (portfolioIncomeNeedsFetch()) refreshPortfolioIncome(false);
+}
+
+function paintPortfolioPositions() {
   const portfolio = getPortfolio();
   renderPortfolioSummaryCards(portfolio);
   renderPortfolioSectorChart(portfolio);
+  renderPortfolioPurchasesTable(portfolio);
+  renderPortfolioCompanySummary(portfolio);
+  renderPortfolioIncome();
+  renderMigrationNotice();
+}
+
+function paintPortfolio() {
+  const portfolio = getPortfolio();
   const searchWrap = document.getElementById('portfolio-filter-bar');
   if (searchWrap) searchWrap.classList.toggle('hidden', !portfolio.length);
   populatePfSectorFilter();
-  renderPortfolioPurchasesTable(portfolio);
-  renderPortfolioCompanySummary(portfolio);
+  paintPortfolioPositions();
   renderPortfolioDividendsReceived(portfolio);
 }
 
@@ -1958,16 +1969,23 @@ function renderPortfolioSummaryCards(portfolio) {
   if (!portfolio.length) { container.innerHTML = ''; return; }
 
   const open = positionSummaries(portfolio).filter(c => !c.closed);
-  const totalInvested = open.reduce((s, c) => s + c.remainingCost, 0);
+  const priced = open.filter(c => c.costKnown && c.remainingCost != null);
+  const totalInvested = priced.reduce((s, c) => s + c.remainingCost, 0);
   const companies     = open.length;
   const numPurchases  = portfolio.filter(p => !isSale(p)).length;
-  const largest       = [...open].sort((a, b) => b.remainingCost - a.remainingCost)[0];
+  const largest       = [...open].sort((a, b) => {
+    const ar = a.costKnown ? a.remainingCost : -1;
+    const br = b.costKnown ? b.remainingCost : -1;
+    if (br !== ar) return br - ar;
+    return b.remainingShares - a.remainingShares;
+  })[0];
 
   const sym    = getCurrencySymbol();
   const fmtEur = v => sym + v.toLocaleString('en-US', { minimumFractionDigits: 2, maximumFractionDigits: 2 });
+  const investedText = priced.length ? fmtEur(totalInvested) : 'n/a';
 
   const cards = [
-    { label: 'Total Invested',              value: fmtEur(totalInvested),             id: null,                  accent: false },
+    { label: 'Total Invested',              value: investedText,                         id: null,                  accent: false },
     { label: 'Number of Companies',         value: String(companies),                 id: null,                  accent: false },
     { label: 'Number of Purchases',         value: String(numPurchases),              id: null,                  accent: false },
     { label: 'Largest Position',            value: largest ? largest.companyName : '—', id: null,               accent: false },
@@ -1986,7 +2004,7 @@ function renderPortfolioSectorChart(portfolio) {
   const card = document.getElementById('portfolio-sector-chart');
   if (!card) return;
 
-  const open = positionSummaries(portfolio).filter(c => !c.closed);
+  const open = positionSummaries(portfolio).filter(c => !c.closed && c.costKnown && c.remainingCost > 0);
   if (!open.length) { card.style.display = 'none'; return; }
 
   const sectorTotals = {};
@@ -2079,8 +2097,8 @@ function renderPortfolioPurchasesTable(portfolio) {
   } else {
     const rows = sorted.map(p => {
       const sale = isSale(p);
-      const amount = sale || p.amountEUR == null ? '—' : fmtEur(p.amountEUR);
-      const price  = sale || p.pricePerShare == null ? '—' : fmtEur(p.pricePerShare);
+      const amount = sale ? '—' : formatLedgerMoney(p.amountEUR, fmtEur);
+      const price  = sale ? '—' : formatLedgerMoney(p.pricePerShare, fmtEur);
       const shares = sale
         ? `<span class="tx-sell">Sell</span>−${Number(p.shares).toFixed(4)}`
         : (p.exactSharesProvided
@@ -2125,7 +2143,7 @@ function deletePurchase(id) {
   if (!target) return;
   if (!confirm(isSale(target) ? 'Delete this sale?' : 'Delete this purchase?')) return;
   const next = portfolio.filter(p => p.id !== id);
-  const symbolTx = next.filter(p => p.symbol === target.symbol);
+  const symbolTx = next.filter(p => ledgerSymbolKey(p.symbol) === ledgerSymbolKey(target.symbol));
   if (!holdingsStayNonNegative(symbolTx)) {
     alert('This purchase can’t be deleted because shares from it were already sold. Delete the sale first.');
     return;
@@ -2143,7 +2161,12 @@ function renderPortfolioCompanySummary(portfolio) {
 
   let sorted = positionSummaries(portfolio)
     .filter(c => !c.closed)
-    .sort((a, b) => b.remainingCost - a.remainingCost);
+    .sort((a, b) => {
+      const ar = a.costKnown ? a.remainingCost : -1;
+      const br = b.costKnown ? b.remainingCost : -1;
+      if (br !== ar) return br - ar;
+      return b.remainingShares - a.remainingShares;
+    });
 
   if (portfolioSearchQuery) {
     sorted = sorted.filter(c =>
@@ -2173,25 +2196,31 @@ function renderPortfolioCompanySummary(portfolio) {
     return;
   }
 
-  const rows = sorted.map(c => (
-    `<tr class="table-row-clickable" onclick="analyzeStock('${esc(c.symbol)}')">` +
-    `<td class="td-ticker-portfolio"><span class="wl-ticker">${esc(c.symbol)}<span class="ticker-goto-icon">↗</span></span></td>` +
-    `<td class="td-company">${esc(c.companyName)}</td>` +
-    `<td>${esc(c.sector)}</td>` +
-    `<td>${fmtEur(c.remainingCost)}</td>` +
-    `<td>${c.purchases}</td>` +
-    `<td>${fmtEur(c.avgPrice)}</td>` +
-    `<td>${c.remainingShares.toFixed(2)}</td>` +
-    `<td><button class="table-btn-sell" onclick="event.stopPropagation();openSellModal('${esc(c.symbol)}')">Sell</button></td>` +
-    `</tr>`
-  )).join('');
+  const rows = sorted.map(c => {
+    const price = marketPriceFor(c.symbol);
+    const pnl = formatPositionPnl(c.avgPrice, c.remainingShares, price, portfolioCurrencyCode());
+    const pnlClass = pnl.startsWith('+') ? 'pnl-pos' : (pnl.startsWith('−') || pnl.startsWith('-') ? 'pnl-neg' : '');
+    return (
+      `<tr class="table-row-clickable" onclick="analyzeStock('${esc(c.symbol)}')">` +
+      `<td class="td-ticker-portfolio"><span class="wl-ticker">${esc(c.symbol)}<span class="ticker-goto-icon">↗</span></span></td>` +
+      `<td class="td-company">${esc(c.companyName)}</td>` +
+      `<td>${esc(c.sector)}</td>` +
+      `<td>${c.costKnown ? fmtEur(c.remainingCost) : 'n/a'}</td>` +
+      `<td>${c.purchases}</td>` +
+      `<td>${c.costKnown ? fmtEur(c.avgPrice) : 'n/a'}</td>` +
+      `<td class="${pnlClass}">${esc(pnl)}</td>` +
+      `<td>${c.remainingShares.toFixed(2)}</td>` +
+      `<td><button class="table-btn-sell" onclick="event.stopPropagation();openSellModal('${esc(c.symbol)}')">Sell</button></td>` +
+      `</tr>`
+    );
+  }).join('');
 
   container.innerHTML =
     headerHTML +
     `<div class="table-wrap"><table class="data-table">` +
     `<thead><tr>` +
     `<th>Ticker</th><th>Company</th><th>Sector</th>` +
-    `<th>Total Invested (${getCurrencySymbol()})</th><th>Purchases</th><th>Avg. Price/Share</th><th>Total Shares</th><th></th>` +
+    `<th>Total Invested (${getCurrencySymbol()})</th><th>Purchases</th><th>Avg. Price/Share</th><th>P&amp;L</th><th>Total Shares</th><th></th>` +
     `</tr></thead>` +
     `<tbody>${rows}</tbody>` +
     `</table></div>`;
@@ -2516,9 +2545,10 @@ function _divPaymentRowHTML(pmt, fmtAmt, tax) {
 
 // ===== Portfolio Modal =====
 
-function openAddPurchaseModal() {
+function openAddPurchaseModal(prefill) {
   modalSelectedStock = null;
-  document.getElementById('modal-search-input').value = '';
+  const search = document.getElementById('modal-search-input');
+  search.value = '';
   hideModalSugg();
   document.getElementById('modal-date').value          = new Date().toISOString().split('T')[0];
   document.getElementById('modal-amount').value        = '';
@@ -2526,9 +2556,38 @@ function openAddPurchaseModal() {
   document.getElementById('modal-error').classList.add('hidden');
   document.getElementById('modal-submit-btn').disabled    = false;
   document.getElementById('modal-submit-btn').textContent = 'Add Purchase';
+  const symbol = prefill && ledgerSymbolKey(prefill.symbol);
+  if (symbol) {
+    const companyName = String((prefill && prefill.companyName) || '').trim() || symbol;
+    modalSelectedStock = {
+      symbol,
+      companyName,
+      sector: (prefill && prefill.sector) || '',
+      industry: (prefill && prefill.industry) || '',
+    };
+    search.value = companyName && companyName !== symbol ? `${symbol} — ${companyName}` : symbol;
+  }
   document.getElementById('modal-overlay').classList.remove('hidden');
   document.getElementById('purchase-modal').classList.remove('hidden');
-  document.getElementById('modal-search-input').focus();
+  if (symbol) document.getElementById('modal-amount').focus();
+  else search.focus();
+}
+
+function openPurchaseForSymbol(symbol, name) {
+  const wanted = ledgerSymbolKey(symbol);
+  if (!wanted) return;
+  openAddPurchaseModal({ symbol: wanted, companyName: name || wanted });
+}
+
+function openPurchaseFromList(symbol) {
+  const wanted = ledgerSymbolKey(symbol);
+  const item = getWatchlist().find(row => ledgerSymbolKey(row.symbol) === wanted);
+  openPurchaseForSymbol(wanted, item && item.name);
+}
+
+function openPurchaseFromAnalysis() {
+  if (!currentTicker) return;
+  openPurchaseForSymbol(currentTicker, currentName || '');
 }
 
 function closeAddPurchaseModal() {
@@ -2571,6 +2630,7 @@ async function submitAddPurchase() {
 
     let rawSector   = modalSelectedStock.sector   || '';
     let rawIndustry = modalSelectedStock.industry || '';
+    let companyName = modalSelectedStock.companyName || sym;
     let purchaseDate = dateVal;
     let pricePerShare;
     let shares;
@@ -2583,6 +2643,9 @@ async function submitAddPurchase() {
         const analyzeData = await analyzeRes.json();
         rawSector   = analyzeData.sector   || rawSector;
         rawIndustry = analyzeData.industry || rawIndustry;
+        if (analyzeData.companyName && (!companyName || companyName === sym)) {
+          companyName = analyzeData.companyName;
+        }
       }
       shares             = exactShares;
       pricePerShare      = amountVal / exactShares;
@@ -2599,6 +2662,9 @@ async function submitAddPurchase() {
         const analyzeData = await analyzeRes.json();
         rawSector   = analyzeData.sector   || rawSector;
         rawIndustry = analyzeData.industry || rawIndustry;
+        if (analyzeData.companyName && (!companyName || companyName === sym)) {
+          companyName = analyzeData.companyName;
+        }
       }
       purchaseDate        = priceData.date || dateVal;
       pricePerShare       = priceData.price;
@@ -2609,7 +2675,7 @@ async function submitAddPurchase() {
     const purchase = {
       id:                  String(Date.now()),
       symbol:              sym,
-      companyName:         modalSelectedStock.companyName,
+      companyName:         companyName,
       sector:              mapSector(rawSector, rawIndustry, sym),
       industry:            rawIndustry,
       date:                purchaseDate,
@@ -2688,7 +2754,7 @@ function submitSell() {
     return;
   }
 
-  const existing = getPortfolio().filter(p => p.symbol === sellTarget.symbol);
+  const existing = getPortfolio().filter(p => ledgerSymbolKey(p.symbol) === ledgerSymbolKey(sellTarget.symbol));
   const candidate = existing.concat([{ type: 'sell', date: dateVal, shares }]);
   if (!holdingsStayNonNegative(candidate)) {
     showSellError('That sale exceeds the shares you held on that date.');
@@ -2804,122 +2870,171 @@ function exportSummaryCSV() {
     c.symbol,
     c.companyName,
     c.sector,
-    c.remainingCost.toFixed(2),
+    c.costKnown ? c.remainingCost.toFixed(2) : '',
     String(c.purchases),
-    c.avgPrice.toFixed(4),
+    c.costKnown ? c.avgPrice.toFixed(4) : '',
     c.remainingShares.toFixed(2),
   ]);
   exportCSV(`dividend_lens_summary_${today}.csv`, headers, rows);
 }
 
 
-// ===== My Portfolio =====
+// ===== Portfolio income =====
 
 let holdingQuotes = {};
 let holdingFx = {};
-let holdingsLoaded = false;
-let holdingsRefreshToken = 0;
-let holdingDraftName = '';
-let holdingSymbolLocked = false;
-let holdingsFailed = [];
-let holdingsFxMissing = [];
-let holdingsNetworkError = false;
+let portfolioIncomeLoaded = false;
+let portfolioIncomeLoading = false;
+let portfolioIncomeToken = 0;
+let portfolioIncomeFailed = [];
+let portfolioIncomeFxMissing = [];
+let portfolioIncomeNetworkError = false;
 
-function isHolding(symbol) {
-  const wanted = normalizeSymbol(symbol);
-  if (!wanted) return false;
-  return readHoldings(localStorage).some(row => row.symbol === wanted);
+function openLedgerHoldings() {
+  return holdingsFromLedger(getPortfolio());
 }
 
-function setHoldingsStatus(text) {
-  const el = document.getElementById('holdings-status');
+function portfolioIncomeNeedsFetch() {
+  if (portfolioIncomeLoading) return false;
+  const symbols = openLedgerHoldings().map(row => row.symbol);
+  if (!symbols.length) return false;
+  if (!portfolioIncomeLoaded) return true;
+  const known = new Set(Object.keys(holdingQuotes).concat(portfolioIncomeFailed));
+  return symbols.some(symbol => !known.has(symbol));
+}
+
+function setPortfolioIncomeStatus(text) {
+  const el = document.getElementById('portfolio-income-status');
   if (el) el.textContent = text || '';
 }
 
-function renderHoldingsStatus() {
-  if (holdingsNetworkError) {
-    setHoldingsStatus('Could not refresh prices. Saved holdings are unchanged, and missing figures show as n/a.');
+function renderPortfolioIncomeStatus(holdings) {
+  if (portfolioIncomeNetworkError) {
+    setPortfolioIncomeStatus('Could not refresh prices. Saved purchases are unchanged, and missing figures show as n/a.');
     return;
   }
-  const held = new Set(readHoldings(localStorage).map(row => row.symbol));
-  const failed = holdingsFailed.filter(symbol => held.has(symbol));
+  const held = new Set(holdings.map(row => row.symbol));
+  const failed = portfolioIncomeFailed.filter(symbol => held.has(symbol));
   const notes = [];
   if (failed.length) {
     const noun = failed.length === 1 ? 'ticker' : 'tickers';
     notes.push(failed.length + ' ' + noun + ' could not be refreshed (' + failed.join(', ') + ').');
   }
-  if (holdingsFxMissing.length && held.size) {
-    notes.push('No AUD rate for ' + holdingsFxMissing.join(', ') + '.');
+  if (portfolioIncomeFxMissing.length && held.size) {
+    notes.push('No AUD rate for ' + portfolioIncomeFxMissing.join(', ') + '.');
   }
   if (notes.length) notes.push('Missing figures show as n/a.');
-  setHoldingsStatus(notes.join(' '));
+  setPortfolioIncomeStatus(notes.join(' '));
 }
 
-function syncAnalysisHoldingButton() {
-  const button = document.querySelector('.holding-add-btn');
-  if (!button || !currentTicker) return;
-  button.textContent = isHolding(currentTicker) ? 'Edit holding' : '+ Portfolio';
-}
-
-function showHoldings() {
-  renderMyPortfolio();
-  if (!holdingsLoaded) refreshHoldings();
-}
-
-function renderMyPortfolio() {
-  const summary = document.getElementById('holdings-summary');
-  const table = document.getElementById('holdings-table');
-  const calendar = document.getElementById('holdings-calendar');
+function renderPortfolioIncome() {
+  const summary = document.getElementById('portfolio-income-summary');
+  const table = document.getElementById('portfolio-income-table');
+  const calendar = document.getElementById('portfolio-calendar');
   if (!summary || !table || !calendar) return;
-  const holdings = readHoldings(localStorage);
+  const portfolio = getPortfolio();
+  const holdings = holdingsFromLedger(portfolio);
+  const show = holdings.length > 0;
+  const title = document.getElementById('portfolio-income-title');
+  const intro = document.getElementById('portfolio-income-note');
+  const calendarTitle = document.getElementById('portfolio-calendar-title');
+  const calendarNote = document.getElementById('portfolio-calendar-note');
+  if (title) title.style.display = show ? '' : 'none';
+  if (intro) intro.style.display = show ? '' : 'none';
+  if (calendarTitle) calendarTitle.style.display = show ? '' : 'none';
+  if (calendarNote) calendarNote.style.display = show ? '' : 'none';
+  if (!show) {
+    summary.innerHTML = '';
+    table.innerHTML = portfolio.length ? holdingsTableHTML({ rows: [], totals: { holdingCount: 0 } }) : '';
+    calendar.innerHTML = '';
+    setPortfolioIncomeStatus('');
+    return;
+  }
   const model = portfolioSnapshot(holdings, holdingQuotes, holdingFx, getWithholdingTax());
   summary.innerHTML = holdingsSummaryHTML(model);
   table.innerHTML = holdingsTableHTML(model);
   calendar.innerHTML = calendarHTML(model);
-  renderHoldingsStatus();
-  const calendarTitle = document.querySelector('#view-holdings .section-title');
-  if (calendarTitle) calendarTitle.style.display = holdings.length ? '' : 'none';
-  const notes = document.querySelectorAll('#view-holdings .holdings-note');
-  if (notes[1]) notes[1].style.display = holdings.length ? '' : 'none';
-  updateHoldingsBadge();
+  renderPortfolioIncomeStatus(holdings);
 }
 
-function rememberHoldingNames(quotes) {
-  const holdings = readHoldings(localStorage);
-  let changed = false;
-  for (const holding of holdings) {
-    const quote = quotes[holding.symbol];
-    const name = quote && quote.companyName;
-    if (name && name !== holding.name) {
-      holding.name = String(name).slice(0, 120);
-      changed = true;
-    }
-  }
-  if (changed) writeHoldings(localStorage, holdings);
-}
-
-async function refreshHoldings() {
-  const btn = document.getElementById('holdings-refresh-btn');
-  const holdings = readHoldings(localStorage);
-  const token = ++holdingsRefreshToken;
-  if (!holdings.length) {
-    holdingQuotes = {};
-    holdingFx = {};
-    holdingsFailed = [];
-    holdingsFxMissing = [];
-    holdingsNetworkError = false;
-    holdingsLoaded = true;
-    const updated = document.getElementById('holdings-updated');
-    if (updated) updated.textContent = '';
-    setHoldingsStatus('');
-    renderMyPortfolio();
+function renderMigrationNotice() {
+  const el = document.getElementById('portfolio-migration-notice');
+  if (!el) return;
+  const conflicts = readMigrationNotice(localStorage);
+  if (!conflicts.length) {
+    el.classList.add('hidden');
+    el.innerHTML = '';
     return;
   }
+  const lines = conflicts.map(row =>
+    row.symbol + ': ledger ' + formatShares(row.ledgerShares) + ' shares, My Portfolio had ' + formatShares(row.holdingShares)
+  );
+  el.classList.remove('hidden');
+  el.innerHTML =
+    '<p>Some holdings from My Portfolio were not imported because the ledger already has a different number of shares. The ledger was kept. ' +
+    esc(lines.join('. ')) + '.</p>' +
+    '<button type="button" class="wl-refresh-btn" onclick="dismissPortfolioMigrationNotice()">Dismiss</button>';
+}
+
+function dismissPortfolioMigrationNotice() {
+  dismissMigrationNotice(localStorage);
+  renderMigrationNotice();
+}
+
+function rememberQuotedNames(quotes) {
+  const portfolio = getPortfolio();
+  let changed = false;
+  for (const row of portfolio) {
+    if (isSale(row) || !row.imported) continue;
+    const quote = quotes[ledgerSymbolKey(row.symbol)];
+    if (!quote) continue;
+    const name = quote.companyName && String(quote.companyName).trim();
+    if (name && (!row.companyName || row.companyName === row.symbol)) {
+      row.companyName = name.slice(0, 120);
+      changed = true;
+    }
+    if ((!row.sector || row.sector === 'Other') && quote.sector) {
+      const mapped = mapSector(quote.sector, quote.industry || '', row.symbol);
+      if (mapped && mapped !== row.sector) {
+        row.sector = mapped;
+        row.industry = quote.industry || row.industry || '';
+        changed = true;
+      }
+    }
+  }
+  if (changed) savePortfolio(portfolio);
+  return changed;
+}
+
+async function refreshPortfolioIncome(force) {
+  const holdings = openLedgerHoldings();
+  if (!holdings.length) {
+    portfolioIncomeToken += 1;
+    holdingQuotes = {};
+    holdingFx = {};
+    portfolioIncomeFailed = [];
+    portfolioIncomeFxMissing = [];
+    portfolioIncomeNetworkError = false;
+    portfolioIncomeLoaded = true;
+    portfolioIncomeLoading = false;
+    const updated = document.getElementById('portfolio-updated');
+    if (updated) updated.textContent = '';
+    setPortfolioIncomeStatus('');
+    renderPortfolioIncome();
+    return;
+  }
+  if (!force && portfolioIncomeLoaded) {
+    const known = new Set(Object.keys(holdingQuotes).concat(portfolioIncomeFailed));
+    if (holdings.every(row => known.has(row.symbol))) return;
+  }
+  const token = ++portfolioIncomeToken;
+  portfolioIncomeLoading = true;
+  const btn = document.getElementById('portfolio-refresh-btn');
   if (btn) {
     btn.disabled = true;
     btn.textContent = '↻ Refreshing…';
   }
-  setHoldingsStatus('');
+  setPortfolioIncomeStatus('');
   const started = performance.now();
   const failed = [];
   const quotes = {};
@@ -2936,7 +3051,7 @@ async function refreshHoldings() {
     });
     if (!res.ok || !res.body) throw new Error('bad response');
     await readNdjson(res.body, item => {
-      const symbol = String((item && item.data && item.data.ticker) || (item && item.symbol) || '').toUpperCase();
+      const symbol = ledgerSymbolKey((item && item.data && item.data.ticker) || (item && item.symbol) || '');
       if (item && item.ok && item.data && symbol) quotes[symbol] = item.data;
       else if (symbol) failed.push(symbol);
     });
@@ -2957,148 +3072,28 @@ async function refreshHoldings() {
       rates = payload && payload.rates ? payload.rates : {};
       fxMissing = payload && Array.isArray(payload.missing) ? payload.missing : [];
     }
-    if (token !== holdingsRefreshToken) return;
+    if (token !== portfolioIncomeToken) return;
     holdingQuotes = quotes;
     holdingFx = rates;
-    holdingsFailed = failed;
-    holdingsFxMissing = fxMissing;
-    holdingsNetworkError = false;
-    holdingsLoaded = true;
-    rememberHoldingNames(quotes);
+    portfolioIncomeFailed = failed;
+    portfolioIncomeFxMissing = fxMissing;
+    portfolioIncomeNetworkError = false;
+    portfolioIncomeLoaded = true;
+    rememberQuotedNames(quotes);
     const seconds = ((performance.now() - started) / 1000).toFixed(1);
-    const updated = document.getElementById('holdings-updated');
+    const updated = document.getElementById('portfolio-updated');
     if (updated) updated.textContent = 'Updated in ' + seconds + 's';
   } catch (err) {
-    if (token !== holdingsRefreshToken) return;
-    holdingsNetworkError = true;
+    if (token !== portfolioIncomeToken) return;
+    portfolioIncomeNetworkError = true;
   }
-  if (token !== holdingsRefreshToken) return;
+  if (token !== portfolioIncomeToken) return;
+  portfolioIncomeLoading = false;
   if (btn) {
     btn.disabled = false;
     btn.textContent = '↻ Refresh';
   }
-  renderMyPortfolio();
-}
-
-function openHoldingFromList(symbol) {
-  const item = getWatchlist().find(row => row.symbol === symbol);
-  openHoldingModal(symbol, item && item.name);
-}
-
-function openHoldingFromAnalysis() {
-  if (!currentTicker) return;
-  openHoldingModal(currentTicker, currentName || '');
-}
-
-function openHoldingModal(symbol, name) {
-  const wanted = normalizeSymbol(symbol);
-  const existing = wanted ? readHoldings(localStorage).find(row => row.symbol === wanted) : null;
-  holdingSymbolLocked = Boolean(existing || wanted);
-  holdingDraftName = (existing && existing.name) || name || '';
-  const title = document.getElementById('holding-modal-title');
-  const symbolInput = document.getElementById('holding-symbol');
-  const sharesInput = document.getElementById('holding-shares');
-  const error = document.getElementById('holding-error');
-  if (title) title.textContent = existing ? 'Edit holding' : 'Add holding';
-  if (symbolInput) {
-    symbolInput.value = wanted || '';
-    symbolInput.readOnly = holdingSymbolLocked;
-  }
-  if (sharesInput) sharesInput.value = existing ? formatShares(existing.shares) : '';
-  if (error) {
-    error.textContent = '';
-    error.classList.add('hidden');
-  }
-  hideHoldingSugg();
-  document.getElementById('holding-overlay').classList.remove('hidden');
-  document.getElementById('holding-modal').classList.remove('hidden');
-  if (sharesInput && holdingSymbolLocked) sharesInput.focus();
-  else if (symbolInput) symbolInput.focus();
-}
-
-function closeHoldingModal() {
-  const overlay = document.getElementById('holding-overlay');
-  const modal = document.getElementById('holding-modal');
-  if (overlay) overlay.classList.add('hidden');
-  if (modal) modal.classList.add('hidden');
-  hideHoldingSugg();
-}
-
-function showHoldingError(message) {
-  const error = document.getElementById('holding-error');
-  if (!error) return;
-  error.textContent = message;
-  error.classList.remove('hidden');
-}
-
-function submitHolding() {
-  const symbolInput = document.getElementById('holding-symbol');
-  const sharesInput = document.getElementById('holding-shares');
-  const symbol = symbolInput ? symbolInput.value : '';
-  const shares = sharesInput ? sharesInput.value : '';
-  const known = normalizeSymbol(symbol);
-  const previous = known ? readHoldings(localStorage).some(row => row.symbol === known) : false;
-  const result = upsertHolding(localStorage, {
-    symbol,
-    shares,
-    name: holdingDraftName,
-  });
-  if (!result.ok) {
-    showHoldingError(result.error);
-    return;
-  }
-  closeHoldingModal();
-  updateHoldingsBadge();
-  syncAnalysisHoldingButton();
-  if (!previous) refreshHoldings();
-  else renderMyPortfolio();
-}
-
-function removeHoldingFromPortfolio(symbol) {
-  const wanted = normalizeSymbol(symbol);
-  if (!wanted) return;
-  if (!confirm('Remove ' + wanted + ' from My Portfolio?')) return;
-  removeHolding(localStorage, wanted);
-  delete holdingQuotes[wanted];
-  syncAnalysisHoldingButton();
-  renderMyPortfolio();
-}
-
-function hideHoldingSugg() {
-  const el = document.getElementById('holding-suggestions');
-  if (el) el.classList.add('hidden');
-}
-
-function renderHoldingSugg(results) {
-  const el = document.getElementById('holding-suggestions');
-  if (!el || !results || !results.length) { hideHoldingSugg(); return; }
-  el.innerHTML = results.map(row =>
-    `<div class="suggestion-item" onclick="selectHoldingSugg('${esc(row.symbol)}','${esc(row.name || '')}')">` +
-    `<span class="sug-ticker">${esc(row.symbol)}</span>` +
-    `<span class="sug-name">${esc(row.name || '')}</span>` +
-    `<span class="sug-exchange">${esc(row.exchangeLabel || row.exchange || '')}</span>` +
-    `</div>`
-  ).join('');
-  el.classList.remove('hidden');
-}
-
-async function searchHoldingStocks(query) {
-  if (holdingSymbolLocked || !query.trim()) { hideHoldingSugg(); return; }
-  try {
-    const res = await fetch('/api/search?q=' + encodeURIComponent(query));
-    renderHoldingSugg(await res.json());
-  } catch (err) {
-    hideHoldingSugg();
-  }
-}
-
-function selectHoldingSugg(symbol, name) {
-  const input = document.getElementById('holding-symbol');
-  if (input) input.value = symbol;
-  holdingDraftName = name || '';
-  hideHoldingSugg();
-  const shares = document.getElementById('holding-shares');
-  if (shares) shares.focus();
+  paintPortfolioPositions();
 }
 
 
@@ -3195,7 +3190,6 @@ document.addEventListener('click', e => {
   if (!e.target.closest('.home-pill')         && !e.target.closest('#suggestions'))       hideSugg();
   if (!e.target.closest('.nav-pill-wrap')     && !e.target.closest('#nav-suggestions'))   hideNavSugg();
   if (!e.target.closest('.modal-search-wrap') && !e.target.closest('#modal-suggestions')) hideModalSugg();
-  if (!e.target.closest('#holding-search-wrap') && !e.target.closest('#holding-suggestions')) hideHoldingSugg();
   if (!e.target.closest('#settings-btn')      && !e.target.closest('#settings-panel'))    closeSettings();
   if (!e.target.closest('[data-tooltip]')) hideGlobalTooltip();
 });
@@ -3204,7 +3198,6 @@ document.addEventListener('keydown', e => {
   if (e.key === 'Escape') {
     closeAddPurchaseModal();
     closeSellModal();
-    closeHoldingModal();
   }
 });
 
@@ -3212,21 +3205,5 @@ initSettings();
 populateWlSectorFilter();
 syncRecHistory();
 updateWlBadge();
-updateHoldingsBadge();
+migrateHoldingsIntoLedger(localStorage, { today: new Date().toISOString().slice(0, 10) });
 migratePortfolioSectors();
-
-const debouncedHoldingSearch = debounce(searchHoldingStocks, 400);
-const holdingSymbolInput = document.getElementById('holding-symbol');
-if (holdingSymbolInput) {
-  holdingSymbolInput.addEventListener('input', e => {
-    if (holdingSymbolLocked) return;
-    holdingDraftName = '';
-    debouncedHoldingSearch(e.target.value);
-  });
-}
-const holdingSharesInput = document.getElementById('holding-shares');
-if (holdingSharesInput) {
-  holdingSharesInput.addEventListener('keydown', e => {
-    if (e.key === 'Enter') { e.preventDefault(); submitHolding(); }
-  });
-}

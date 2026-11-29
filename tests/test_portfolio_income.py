@@ -137,22 +137,8 @@ const {
   portfolioSnapshot,
   parseShares,
   normalizeSymbol,
-  describeShares,
-  upsertHolding,
-  removeHolding,
-  readHoldings,
-  HOLDINGS_STORAGE_KEY,
+  holdingsFromLedger,
 } = require("./static/portfolio.js");
-
-function store(initial) {
-  const data = Object.assign({}, initial || {});
-  return {
-    getItem(key) {
-      return Object.prototype.hasOwnProperty.call(data, key) ? data[key] : null;
-    },
-    setItem(key, value) { data[key] = String(value); },
-  };
-}
 
 const out = {
   defaultOn100: netOfWithholding(100, undefined),
@@ -193,7 +179,6 @@ out.shares = {
   scientific: parseShares("1e2"),
   huge: parseShares("1000000001"),
 };
-out.shareMessage = describeShares("nope");
 out.symbol = {
   padded: normalizeSymbol(" ko "),
   paris: normalizeSymbol("san.pa"),
@@ -201,22 +186,18 @@ out.symbol = {
   empty: normalizeSymbol(""),
 };
 
-const memory = store();
-const added = upsertHolding(memory, { symbol: "ko", shares: "10.5", name: "Coca-Cola" });
-const edited = upsertHolding(memory, { symbol: "KO", shares: 12, name: "" });
-const rejected = upsertHolding(memory, { symbol: "PEP", shares: "0" });
-const removed = removeHolding(memory, "KO");
-out.storage = {
-  added: added.ok,
-  editedShares: edited.holdings[0].shares,
-  keptName: edited.holdings[0].name,
-  rejected: rejected.error,
-  removed: removed.length,
-  corrupt: readHoldings(store({ [HOLDINGS_STORAGE_KEY]: "{" })).length,
-};
+// 12 bought and 2 sold is 10 shares. A position sold out entirely is omitted.
+const derived = holdingsFromLedger([
+  { symbol: "ko", companyName: "Coca-Cola", date: "2024-01-15", shares: 12, amountEUR: 480, pricePerShare: 40 },
+  { symbol: "KO", type: "sell", date: "2024-06-01", shares: 2 },
+  { symbol: "SAN.PA", companyName: "Sanofi", date: "2024-02-01", shares: 5, amountEUR: 450, pricePerShare: 90 },
+  { symbol: "PEP", companyName: "Pepsi", date: "2024-01-01", shares: 8, amountEUR: 800, pricePerShare: 100 },
+  { symbol: "PEP", type: "sell", date: "2024-08-01", shares: 8 },
+]);
+out.derived = derived.map(row => ({ symbol: row.symbol, shares: row.shares, name: row.name }));
 
 const snap = portfolioSnapshot(
-  [{ symbol: "KO", shares: 10, name: "" }, { symbol: "SAN.PA", shares: 5, name: "Sanofi" }],
+  derived,
   {
     KO: { companyName: "Coca-Cola", incomePlan: {
       currency: "USD", price: 40, annualDividendPerShare: 2.4, frequency: 4,
@@ -284,19 +265,16 @@ process.stdout.write(JSON.stringify(out));
     assert shares["junk"] is None
     assert shares["scientific"] is None
     assert shares["huge"] is None
-    assert "12.5" in result["shareMessage"]
     assert result["symbol"]["padded"] == "KO"
     assert result["symbol"]["paris"] == "SAN.PA"
     assert result["symbol"]["path"] is None
     assert result["symbol"]["empty"] is None
 
-    stored = result["storage"]
-    assert stored["added"] is True
-    assert stored["editedShares"] == 12
-    assert stored["keptName"] == "Coca-Cola"
-    assert stored["rejected"]
-    assert stored["removed"] == 0
-    assert stored["corrupt"] == 0
+    # Income and the calendar use shares still held, not the original buy.
+    assert result["derived"] == [
+        {"symbol": "KO", "shares": 10, "name": "Coca-Cola"},
+        {"symbol": "SAN.PA", "shares": 5, "name": "Sanofi"},
+    ]
 
     # SAN.PA has no quote, so the portfolio totals stay n/a instead of a partial sum.
     assert result["snapshot"]["names"] == ["Coca-Cola", "Sanofi"]
