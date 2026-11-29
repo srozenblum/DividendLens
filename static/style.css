@@ -1948,6 +1948,37 @@ tr:hover .ticker-goto-icon { opacity: 1; }
 }
 .cal-badge-announced { background: var(--green-dim); color: var(--green); }
 .cal-badge-projected { background: var(--gray-dim); color: var(--text-muted); }
+
+.dividends-table .div-money { white-space: nowrap; }
+.div-pay-date { min-width: 148px; }
+.div-pay-main {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  flex-wrap: wrap;
+  font-weight: 600;
+  color: var(--text);
+}
+.div-pay-estimated { color: var(--text-secondary); }
+.div-ex-date {
+  display: block;
+  margin-top: 2px;
+  font-size: 11px;
+  color: var(--text-muted);
+  font-weight: 500;
+}
+.div-badge-pending {
+  display: inline-block;
+  font-size: 10px;
+  font-weight: 700;
+  letter-spacing: 0.04em;
+  text-transform: uppercase;
+  border-radius: 100px;
+  padding: 1px 6px;
+  background: var(--yellow-dim);
+  color: var(--yellow);
+}
+.div-row-pending .div-money { color: var(--text-secondary); }
 @media (max-width: 900px) {
   .cal-grid { grid-template-columns: repeat(2, 1fr); }
   .holdings-summary { grid-template-columns: repeat(2, 1fr); }

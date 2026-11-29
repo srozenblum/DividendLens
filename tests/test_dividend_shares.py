@@ -130,6 +130,168 @@ def test_legacy_query_is_a_single_buy():
     assert rows["2024-06-10"]["shares"] == 10
 
 
+def test_ex_date_past_and_pay_date_future_is_pending_and_excluded_from_the_total():
+    """UPS on 29 Nov: ex-date 16 Nov has passed, payable 3 Dec has not."""
+    transactions = main.normalize_transactions([
+        _tx("2026-01-10", 1.2),
+        _tx("2026-11-16", 5),
+        _tx("2026-11-20", 2),
+    ])
+    rows = main.calculate_dividends_received(
+        {datetime.date(2026, 11, 16): 1.64},
+        transactions,
+        announced_ex="2026-11-16",
+        announced_pay="2026-12-03",
+        today="2026-11-29",
+    )
+    assert len(rows) == 1
+    row = rows[0]
+    assert row["date"] == "2026-11-16"
+    assert row["exDate"] == "2026-11-16"
+    assert row["payDate"] == "2026-12-03"
+    assert row["payDateEstimated"] is False
+    assert row["status"] == "pending"
+    assert row["shares"] == 1.2
+    assert row["totalAmount"] == 1.97
+    assert round(sum(item["totalAmount"] for item in rows if item["status"] == "received"), 2) == 0
+
+
+def test_pay_date_boundary_is_received_on_that_day_and_pending_the_day_before():
+    transactions = main.normalize_transactions([_tx("2026-01-10", 1)])
+    divs = {datetime.date(2026, 11, 16): 1.0}
+    kwargs = dict(announced_ex="2026-11-16", announced_pay="2026-12-03")
+    day_before = main.calculate_dividends_received(divs, transactions, today="2026-12-02", **kwargs)
+    on_the_day = main.calculate_dividends_received(divs, transactions, today="2026-12-03", **kwargs)
+    assert day_before[0]["status"] == "pending"
+    assert on_the_day[0]["status"] == "received"
+    assert on_the_day[0]["payDate"] == "2026-12-03"
+
+
+def test_announced_pay_date_is_used_only_when_it_matches_the_ex_date():
+    transactions = main.normalize_transactions([_tx("2024-01-01", 10)])
+    divs = {
+        datetime.date(2026, 8, 16): 1.63,
+        datetime.date(2026, 11, 16): 1.64,
+    }
+    rows = _by_date(main.calculate_dividends_received(
+        divs,
+        transactions,
+        announced_ex="2026-11-16",
+        announced_pay="2026-12-03",
+        today="2026-11-29",
+    ))
+    assert rows["2026-11-16"]["payDate"] == "2026-12-03"
+    assert rows["2026-11-16"]["payDateEstimated"] is False
+    assert rows["2026-11-16"]["status"] == "pending"
+    # The older payment reuses the 17-day gap. It is not given 3 Dec.
+    assert rows["2026-08-16"]["payDate"] == "2026-09-02"
+    assert rows["2026-08-16"]["payDateEstimated"] is True
+    assert rows["2026-08-16"]["status"] == "received"
+
+
+def test_pay_date_falls_back_to_the_typical_ex_to_pay_lag():
+    """The next ex-date is already published, so 3 Dec does not belong to 16 Nov."""
+    transactions = main.normalize_transactions([_tx("2024-01-01", 10)])
+    divs = {
+        datetime.date(2026, 8, 16): 1.63,
+        datetime.date(2026, 11, 16): 1.64,
+    }
+    rows = _by_date(main.calculate_dividends_received(
+        divs,
+        transactions,
+        announced_ex="2027-02-16",
+        announced_pay="2027-03-05",
+        today="2026-11-29",
+    ))
+    assert rows["2026-11-16"]["payDate"] == "2026-12-03"
+    assert rows["2026-11-16"]["payDateEstimated"] is True
+    assert rows["2026-11-16"]["status"] == "pending"
+    assert rows["2026-08-16"]["payDate"] == "2026-09-02"
+    assert rows["2026-08-16"]["status"] == "received"
+
+
+def test_endpoint_passes_currency_and_keeps_a_future_pay_date_out_of_the_total():
+    import yahoo_cache
+
+    calendar_calls = {"n": 0}
+
+    class FakeTicker:
+        def __init__(self, symbol):
+            self.info = {
+                "currency": "USD",
+                "exDividendDate": "2026-11-16",
+                "dividendDate": "2026-12-03",
+            }
+            self.dividends = {datetime.date(2026, 11, 16): 1.64}
+
+        @property
+        def calendar(self):
+            calendar_calls["n"] += 1
+            raise AssertionError("calendar is unused when dividendDate is present")
+
+    original = main.yf.Ticker
+    yahoo_cache.clear_market_cache()
+    main.yf.Ticker = FakeTicker
+    try:
+        result = asyncio.run(main.dividends_received_endpoint(
+            symbol="ups",
+            transactions=json.dumps([_tx("2026-01-10", 1.2)]),
+            today="2026-11-29",
+        ))
+    finally:
+        main.yf.Ticker = original
+        yahoo_cache.clear_market_cache()
+
+    assert calendar_calls["n"] == 0
+    assert result["symbol"] == "UPS"
+    assert result["currency"] == "USD"
+    assert result["totalReceived"] == 0
+    assert result["totalPending"] == 1.97
+    row = result["dividends"][0]
+    assert row["currency"] == "USD"
+    assert row["status"] == "pending"
+    assert row["payDate"] == "2026-12-03"
+    assert row["payDateEstimated"] is False
+
+
+def test_calendar_dividend_date_supplies_the_pay_date_when_info_has_none():
+    import yahoo_cache
+
+    class FakeTicker:
+        def __init__(self, symbol):
+            self.info = {
+                "currency": "EUR",
+                "exDividendDate": "2026-11-16",
+            }
+            self.dividends = {datetime.date(2026, 11, 16): 0.80}
+
+        @property
+        def calendar(self):
+            return {"Dividend Date": datetime.date(2026, 12, 3)}
+
+    original = main.yf.Ticker
+    yahoo_cache.clear_market_cache()
+    main.yf.Ticker = FakeTicker
+    try:
+        result = asyncio.run(main.dividends_received_endpoint(
+            symbol="eurco",
+            transactions=json.dumps([_tx("2026-01-10", 2)]),
+            today="2026-11-29",
+        ))
+    finally:
+        main.yf.Ticker = original
+        yahoo_cache.clear_market_cache()
+
+    assert result["currency"] == "EUR"
+    row = result["dividends"][0]
+    assert row["currency"] == "EUR"
+    assert row["payDate"] == "2026-12-03"
+    assert row["payDateEstimated"] is False
+    assert row["status"] == "pending"
+    assert result["totalReceived"] == 0
+    assert result["totalPending"] == 1.60
+
+
 def test_endpoint_uses_full_buy_and_sell_history():
     class FakeTicker:
         def __init__(self, symbol):
@@ -191,6 +353,12 @@ if __name__ == "__main__":
     test_yfinance_timestamp_uses_exchange_wall_date()
     test_missing_side_is_a_buy_so_old_records_still_count()
     test_legacy_query_is_a_single_buy()
+    test_ex_date_past_and_pay_date_future_is_pending_and_excluded_from_the_total()
+    test_pay_date_boundary_is_received_on_that_day_and_pending_the_day_before()
+    test_announced_pay_date_is_used_only_when_it_matches_the_ex_date()
+    test_pay_date_falls_back_to_the_typical_ex_to_pay_lag()
+    test_endpoint_passes_currency_and_keeps_a_future_pay_date_out_of_the_total()
+    test_calendar_dividend_date_supplies_the_pay_date_when_info_has_none()
     test_endpoint_uses_full_buy_and_sell_history()
     _print_scenario()
     print("All dividend share tests passed.")

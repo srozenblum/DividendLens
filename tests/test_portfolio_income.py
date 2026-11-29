@@ -218,6 +218,42 @@ out.snapshot = {
   december: snap.calendar.find(month => month.month === "2026-12"),
   november: snap.calendar.find(month => month.month === "2026-11"),
 };
+
+const upsPlan = {
+  currency: "USD", price: 100, annualDividendPerShare: 6.56, frequency: 4,
+  months: ["2026-11", "2026-12", "2027-01", "2027-02", "2027-03"],
+  payments: [
+    { exDate: "2026-11-16", payDate: "2026-12-03", month: "2026-12", amountPerShare: 1.64, status: "announced" },
+    { exDate: "2027-02-16", payDate: "2027-03-05", month: "2027-03", amountPerShare: 1.64, status: "projected" },
+  ],
+};
+function upsSnap(transactions, shares) {
+  return portfolioSnapshot(
+    [{ symbol: "UPS", shares, name: "UPS", transactions }],
+    { UPS: { companyName: "United Parcel Service", incomePlan: upsPlan } },
+    { USD: 1.5 },
+    0,
+    "2026-11-29",
+  );
+}
+const heldBefore = upsSnap([{ date: "2026-01-10", shares: 1.2 }], 1.2);
+const boughtOnEx = upsSnap([{ date: "2026-11-16", shares: 1.2 }], 1.2);
+const boughtAfter = upsSnap([
+  { date: "2026-01-10", shares: 1.2 },
+  { date: "2026-11-20", shares: 5 },
+], 6.2);
+const soldOnEx = upsSnap([
+  { date: "2026-01-10", shares: 1.2 },
+  { type: "sell", date: "2026-11-16", shares: 1.2 },
+], 0);
+out.pendingCalendar = {
+  heldDecember: heldBefore.calendar.find(month => month.month === "2026-12"),
+  heldMarch: heldBefore.calendar.find(month => month.month === "2027-03"),
+  onExDecember: boughtOnEx.calendar.find(month => month.month === "2026-12"),
+  afterDecember: boughtAfter.calendar.find(month => month.month === "2026-12"),
+  afterMarch: boughtAfter.calendar.find(month => month.month === "2027-03"),
+  soldDecember: soldOnEx.calendar.find(month => month.month === "2026-12"),
+};
 process.stdout.write(JSON.stringify(out));
 """
     proc = subprocess.run(["node", "-e", script], capture_output=True, text=True, cwd=ROOT, check=False)
@@ -290,6 +326,23 @@ process.stdout.write(JSON.stringify(out));
     assert december["payments"][0]["grossAud"] == 9
     assert abs(december["payments"][0]["netAud"] - 7.29) < 1e-9
     assert result["snapshot"]["november"]["payments"] == []
+
+    # Cash still due after the ex-date stays in the pay month, for shares held before that ex-date.
+    pending = result["pendingCalendar"]
+    held = pending["heldDecember"]["payments"]
+    assert len(held) == 1
+    assert held[0]["symbol"] == "UPS"
+    assert held[0]["status"] == "announced"
+    assert abs(held[0]["gross"] - 1.968) < 1e-9
+    assert pending["heldMarch"]["payments"][0]["gross"] == 1.64 * 1.2
+    assert pending["onExDecember"]["payments"] == []
+    after = pending["afterDecember"]["payments"]
+    assert len(after) == 1
+    assert abs(after[0]["gross"] - 1.968) < 1e-9
+    assert abs(pending["afterMarch"]["payments"][0]["gross"] - 1.64 * 6.2) < 1e-9
+    # A sale on the ex-date still qualifies. The position is closed afterwards, so this
+    # snapshot is built with the pre-sale shares the caller passed in.
+    assert abs(pending["soldDecember"]["payments"][0]["gross"] - 1.968) < 1e-9
 
 
 def _series(rows):

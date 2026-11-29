@@ -393,8 +393,45 @@ function sumOrNull(values) {
   return values.reduce((total, value) => total + value, 0);
 }
 
-function portfolioSnapshot(holdings, quotes, fxRates, taxRate) {
+function localISODate(date) {
+  if (typeof date === 'string' && /^\d{4}-\d{2}-\d{2}$/.test(date)) return date;
+  const value = date instanceof Date ? date : new Date();
+  const year = value.getFullYear();
+  const month = String(value.getMonth() + 1).padStart(2, '0');
+  const day = String(value.getDate()).padStart(2, '0');
+  return year + '-' + month + '-' + day;
+}
+
+function signedShareCount(row) {
+  const shares = Number(row && row.shares);
+  if (!Number.isFinite(shares) || shares <= 0) return 0;
+  const side = String((row && (row.side || row.type)) || 'buy').toLowerCase();
+  if (side === 'sell' || side === 'sale') return -shares;
+  return shares;
+}
+
+function sharesHeldBeforeExDate(transactions, exDate) {
+  const ex = String(exDate || '').slice(0, 10);
+  if (!/^\d{4}-\d{2}-\d{2}$/.test(ex)) return 0;
+  let total = 0;
+  for (const row of transactions || []) {
+    const date = String((row && row.date) || '').slice(0, 10);
+    if (!/^\d{4}-\d{2}-\d{2}$/.test(date) || date >= ex) continue;
+    total += signedShareCount(row);
+  }
+  return total > SHARE_DUST ? total : 0;
+}
+
+function sharesForCalendarPayment(row, payment, today) {
+  const ex = payment && payment.exDate ? String(payment.exDate).slice(0, 10) : '';
+  const alreadyEx = /^\d{4}-\d{2}-\d{2}$/.test(ex) && ex < today;
+  if (!alreadyEx || !Array.isArray(row.transactions)) return row.shares;
+  return sharesHeldBeforeExDate(row.transactions, ex);
+}
+
+function portfolioSnapshot(holdings, quotes, fxRates, taxRate, today) {
   const rates = fxRates || {};
+  const asOf = localISODate(today);
   const rows = (holdings || []).map(holding => {
     const quote = quotes && quotes[holding.symbol] ? quotes[holding.symbol] : null;
     const plan = quote && quote.incomePlan ? quote.incomePlan : null;
@@ -404,6 +441,7 @@ function portfolioSnapshot(holdings, quotes, fxRates, taxRate) {
       symbol: holding.symbol,
       name,
       shares: holding.shares,
+      transactions: Array.isArray(holding.transactions) ? holding.transactions : null,
       frequency: plan && plan.frequency || null,
       price: plan ? plan.price : null,
       payments: plan && Array.isArray(plan.payments) ? plan.payments : [],
@@ -435,7 +473,9 @@ function portfolioSnapshot(holdings, quotes, fxRates, taxRate) {
     for (const row of rows) {
       for (const payment of row.payments) {
         if (!payment || payment.month !== month) continue;
-        const gross = scaleByShares(payment.amountPerShare, row.shares);
+        const qty = sharesForCalendarPayment(row, payment, asOf);
+        if (!(Number(qty) > SHARE_DUST)) continue;
+        const gross = scaleByShares(payment.amountPerShare, qty);
         const net = gross == null ? null : netOfWithholdingFn(gross, taxRate);
         const rate = fxForCurrency(row.currency, rates[row.currency]);
         payments.push({
@@ -636,6 +676,8 @@ if (typeof module !== 'undefined' && module.exports) {
     yieldOnValue,
     holdingIncome,
     portfolioSnapshot,
+    localISODate,
+    sharesHeldBeforeExDate,
     nextMonths,
     monthLabel,
     frequencyLabel,
