@@ -42,6 +42,15 @@ WATCHLIST_KEYS = {
     "scoringInputs",
     "scores",
     "dividendTrend",
+    "incomePlan",
+}
+INCOME_PLAN_KEYS = {
+    "currency",
+    "price",
+    "annualDividendPerShare",
+    "frequency",
+    "months",
+    "payments",
 }
 SCORE_INPUT_KEYS = {
     "sector",
@@ -217,6 +226,13 @@ def test_watchlist_shape_matches_scoring_and_skips_the_chart():
         assert row["scoringInputs"]["fcfDeficit"] is False
         assert row["scoringInputs"]["dividendCutRecent"] is False
         assert row["scores"]["sustainabilityWarning"] is False
+        # The light row carries the portfolio plan from data it already fetched.
+        assert set(row["incomePlan"]) == INCOME_PLAN_KEYS
+        assert row["incomePlan"]["currency"] == "USD"
+        assert row["incomePlan"]["price"] == 40.0
+        assert row["incomePlan"]["annualDividendPerShare"] == 2.4
+        assert isinstance(row["incomePlan"]["payments"], list)
+        assert len(row["incomePlan"]["months"]) == 12
 
         called = recorder.names()
         assert "info" in called

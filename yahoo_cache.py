@@ -20,6 +20,9 @@ DIVIDEND_TTL_SECONDS = 18 * 60 * 60
 STATEMENT_TTL_SECONDS = 18 * 60 * 60
 HISTORY_TTL_SECONDS = 20 * 60
 CALENDAR_TTL_SECONDS = 12 * 60 * 60
+# FX is a live quote, and a portfolio refresh should not keep a stale rate
+# for the whole quote TTL. Ten minutes is short enough to follow the session.
+FX_TTL_SECONDS = 10 * 60
 
 # A full watchlist plus a few open analyses. Oldest entries are dropped first.
 CACHE_MAX_ENTRIES = 512
@@ -295,6 +298,124 @@ def cached_price_history(symbol, fresh=False):
         return rows
 
     return cached_load(key, HISTORY_TTL_SECONDS, load, fresh=fresh)
+
+
+def _last_positive(series):
+    """Last finite number above zero, skipping trailing blanks."""
+    try:
+        values = series.dropna()
+        if len(values) == 0:
+            return None
+        value = float(values.iloc[-1])
+    except (TypeError, ValueError, IndexError, AttributeError):
+        return None
+    if value != value or value <= 0:
+        return None
+    return value
+
+
+def _close_rows(frame):
+    """Map a yfinance download frame to {symbol: last close}.
+
+    A one-symbol download and a multi-symbol download both come back with a
+    two-level column index in current yfinance. Older frames with a plain
+    Close column are accepted too. A missing close is left out, not stored
+    as zero.
+    """
+    found = {}
+    if frame is None or getattr(frame, "empty", True):
+        return found
+    columns = getattr(frame, "columns", None)
+    if columns is None:
+        return found
+    try:
+        levels = columns.nlevels
+    except AttributeError:
+        levels = 1
+    if levels >= 2:
+        try:
+            level0 = set(columns.get_level_values(0))
+            level1 = set(columns.get_level_values(1))
+        except (AttributeError, IndexError, TypeError):
+            return found
+        if "Close" in level0:
+            field_level, ticker_level = 0, 1
+        elif "Close" in level1:
+            field_level, ticker_level = 1, 0
+        else:
+            return found
+        for key in columns:
+            try:
+                if key[field_level] != "Close":
+                    continue
+                symbol = str(key[ticker_level])
+            except (IndexError, TypeError):
+                continue
+            value = _last_positive(frame[key])
+            if value is not None:
+                found[symbol] = value
+        return found
+    if "Close" in columns:
+        value = _last_positive(frame["Close"])
+        if value is not None:
+            found["Close"] = value
+    return found
+
+
+def cached_fx_pairs(bases, fresh=False):
+    """AUD per one unit of each major currency.
+
+    `bases` are ISO codes such as USD or GBP. AUD is not a pair. Every code
+    that is not already cached is downloaded in one request. A pair that
+    comes back empty is omitted and not cached, so the next refresh can try
+    again. Failures are not cached.
+    """
+    ordered = []
+    seen = set()
+    for raw in bases or []:
+        base = str(raw or "").strip().upper()
+        if not base or base == "AUD" or base in seen:
+            continue
+        seen.add(base)
+        ordered.append(base)
+
+    found = {}
+    missing = []
+    for base in ordered:
+        key = ("fx", base + "AUD")
+        if not fresh:
+            hit = MARKET_CACHE.get(key)
+            if hit is not CACHE_MISS:
+                found[base] = hit
+                continue
+        missing.append(base)
+    if not missing:
+        return found
+
+    symbols = [base + "AUD=X" for base in missing]
+
+    def load():
+        return yf.download(
+            symbols,
+            period="5d",
+            interval="1d",
+            progress=False,
+            threads=False,
+            group_by="column",
+        )
+
+    try:
+        parsed = _close_rows(call_yahoo(load))
+    except Exception:
+        parsed = {}
+
+    for base, symbol in zip(missing, symbols):
+        value = parsed.get(symbol)
+        if value is None:
+            continue
+        MARKET_CACHE.set(("fx", base + "AUD"), value, FX_TTL_SECONDS)
+        found[base] = value
+    return found
 
 
 def cached_dividend_date(symbol, fresh=False):
