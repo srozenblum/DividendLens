@@ -1926,16 +1926,15 @@ function onPortfolioSearch() {
 
 function _renderDividendsFromCache() {
   if (!_dividendsCache) return;
-  const { results } = _dividendsCache;
-
-  const sym    = getCurrencySymbol();
-  const tax    = getWithholdingTax();
-  const fmtAmt = v => sym + v.toLocaleString('en-US', { minimumFractionDigits: 2, maximumFractionDigits: 2 });
-
-  const grandGross = Object.values(results).reduce((s, d) => s + (d.totalReceived || 0), 0);
-  const grandNet   = grandGross * (1 - tax / 100);
+  const today = localISODate();
+  const payments = flattenDividendPayments(
+    _dividendsCache.companyList,
+    _dividendsCache.results,
+    today,
+  );
+  const totals = dividendMoneyTotals(payments, _dividendsCache.fxRates || {});
   const cardEl = document.getElementById('dividend-total-card');
-  if (cardEl) cardEl.textContent = fmtAmt(grandNet);
+  if (cardEl) cardEl.textContent = totals.received.text;
 }
 
 function renderPortfolio() {
@@ -1951,6 +1950,9 @@ function paintPortfolioPositions() {
   renderPortfolioCompanySummary(portfolio);
   renderPortfolioIncome();
   renderMigrationNotice();
+  // Summary cards are rebuilt above, which resets the dividend total.
+  // Put the received figure back when the dividend cache is already warm.
+  _renderDividendsFromCache();
 }
 
 function paintPortfolio() {
@@ -2253,23 +2255,156 @@ function _dividendsSkeleton(count) {
   );
 }
 
+function classifyDividend(pmt, today) {
+  const pay = pmt && pmt.payDate ? String(pmt.payDate).slice(0, 10) : '';
+  if (/^\d{4}-\d{2}-\d{2}$/.test(pay)) return pay <= today ? 'received' : 'pending';
+  if (pmt && (pmt.status === 'received' || pmt.status === 'pending')) return pmt.status;
+  const ex = pmt && pmt.date ? String(pmt.date).slice(0, 10) : '';
+  return ex && ex <= today ? 'received' : 'pending';
+}
+
+function flattenDividendPayments(companyList, results, today) {
+  const payments = [];
+  const list = companyList && companyList.length
+    ? companyList
+    : Object.keys(results || {}).map(symbol => ({ symbol, companyName: symbol }));
+  for (const co of list) {
+    const data = (results && results[co.symbol]) || { dividends: [], currency: 'USD' };
+    const currency = data.currency || 'USD';
+    for (const pmt of (data.dividends || [])) {
+      const gross = Number(pmt.totalAmount);
+      if (!Number.isFinite(gross)) continue;
+      payments.push({
+        date: pmt.date,
+        payDate: pmt.payDate || null,
+        payDateEstimated: !!pmt.payDateEstimated && !!pmt.payDate,
+        status: classifyDividend(pmt, today),
+        symbol: co.symbol,
+        companyName: co.companyName || co.symbol,
+        shares: pmt.shares,
+        gross,
+        currency: pmt.currency || currency,
+      });
+    }
+  }
+  return payments;
+}
+
+function dividendCashDate(pmt) {
+  return pmt.payDate || pmt.date || '';
+}
+
+function rollupDividendMoney(rows, fxRates, zeroCurrency) {
+  const byCurrency = {};
+  for (const row of rows) {
+    const code = row.currency || 'USD';
+    if (!byCurrency[code]) byCurrency[code] = { gross: 0, net: 0 };
+    byCurrency[code].gross += row.gross;
+    byCurrency[code].net += row.net;
+  }
+  const codes = Object.keys(byCurrency);
+  const emptyCode = zeroCurrency || 'USD';
+  if (!codes.length) {
+    return {
+      text: formatAmount(0, emptyCode),
+      grossText: formatAmount(0, emptyCode),
+      taxText: formatAmount(0, emptyCode),
+      mode: 'native',
+      currency: emptyCode,
+    };
+  }
+  if (codes.length === 1) {
+    const code = codes[0];
+    const gross = byCurrency[code].gross;
+    const net = byCurrency[code].net;
+    return {
+      text: formatAmount(net, code),
+      grossText: formatAmount(gross, code),
+      taxText: formatAmount(gross - net, code),
+      mode: 'native',
+      currency: code,
+    };
+  }
+  let netAud = 0;
+  let grossAud = 0;
+  for (const code of codes) {
+    const rate = fxForCurrency(code, fxRates && fxRates[code]);
+    const net = convertMoney(byCurrency[code].net, rate);
+    const gross = convertMoney(byCurrency[code].gross, rate);
+    if (net == null || gross == null) {
+      return {
+        text: codes.map(item => formatAmount(byCurrency[item].net, item)).join(' · '),
+        grossText: codes.map(item => formatAmount(byCurrency[item].gross, item)).join(' · '),
+        taxText: '—',
+        mode: 'split',
+      };
+    }
+    netAud += net;
+    grossAud += gross;
+  }
+  return {
+    text: formatAmount(netAud, 'AUD'),
+    grossText: formatAmount(grossAud, 'AUD'),
+    taxText: formatAmount(grossAud - netAud, 'AUD'),
+    mode: 'aud',
+    currency: 'AUD',
+  };
+}
+
+function dividendMoneyTotals(payments, fxRates) {
+  const tax = getWithholdingTax();
+  const withNet = payments.map(pmt => ({
+    ...pmt,
+    net: pmt.gross * (1 - tax / 100),
+  }));
+  const received = withNet.filter(pmt => pmt.status !== 'pending');
+  const pending = withNet.filter(pmt => pmt.status === 'pending');
+  const currencies = [...new Set(withNet.map(pmt => pmt.currency).filter(Boolean))];
+  const zeroCurrency = currencies.length === 1 ? currencies[0] : 'AUD';
+  return {
+    received: rollupDividendMoney(received, fxRates, zeroCurrency),
+    pending: rollupDividendMoney(pending, fxRates, zeroCurrency),
+    receivedCount: received.length,
+    pendingCount: pending.length,
+    currencies,
+    rows: withNet,
+  };
+}
+
+async function fetchFxRates(currencies) {
+  const codes = [...new Set((currencies || []).map(code => String(code || '').trim()).filter(Boolean))];
+  if (codes.length < 2) return {};
+  try {
+    const res = await fetch('/api/fx?currencies=' + encodeURIComponent(codes.join(',')));
+    if (!res.ok) throw new Error('fx');
+    const payload = await res.json();
+    return payload && payload.rates ? payload.rates : {};
+  } catch (_) {
+    return {};
+  }
+}
+
 async function fetchDividendsReceived(portfolio) {
   const companyList = dividendCompanies(portfolio);
   const results = {};
+  const today = localISODate();
   await asyncPool(5, companyList, async (co) => {
     try {
       const params = new URLSearchParams({
         symbol: co.symbol,
         transactions: JSON.stringify(co.transactions),
+        today,
       });
       const res = await fetch(`/api/dividends-received?${params}`);
       if (!res.ok) throw new Error();
       results[co.symbol] = await res.json();
     } catch (_) {
-      results[co.symbol] = { dividends: [], totalReceived: 0, currency: 'USD' };
+      results[co.symbol] = { dividends: [], totalReceived: 0, totalPending: 0, currency: 'USD' };
     }
   });
-  return { companyList, results };
+  const currencies = Object.values(results).map(data => data && data.currency).filter(Boolean);
+  const fxRates = await fetchFxRates(currencies);
+  return { companyList, results, fxRates };
 }
 
 async function renderPortfolioDividendsReceived(portfolio) {
@@ -2337,32 +2472,15 @@ function toggleDivTabDateSort() {
 
 function _renderDividendsTabContent() {
   if (!_dividendsTabCache) return;
-  const { companyList, results } = _dividendsTabCache;
+  const { companyList, results, fxRates } = _dividendsTabCache;
+  const today = localISODate();
+  const allPayments = flattenDividendPayments(companyList, results, today).map(pmt => ({
+    ...pmt,
+    net: pmt.gross * (1 - getWithholdingTax() / 100),
+  }));
 
-  const tax    = getWithholdingTax();
-  const sym    = getCurrencySymbol();
-  const fmtAmt = v => sym + v.toLocaleString('en-US', { minimumFractionDigits: 2, maximumFractionDigits: 2 });
+  const years = [...new Set(allPayments.map(p => dividendCashDate(p).slice(0, 4)).filter(Boolean))].sort((a, b) => b - a);
 
-  // Flatten all payments across companies
-  const allPayments = [];
-  for (const co of companyList) {
-    const data = results[co.symbol] || { dividends: [] };
-    for (const pmt of (data.dividends || [])) {
-      allPayments.push({
-        date:        pmt.date,
-        symbol:      co.symbol,
-        companyName: co.companyName,
-        shares:      pmt.shares,
-        gross:       pmt.totalAmount,
-        net:         pmt.totalAmount * (1 - tax / 100),
-      });
-    }
-  }
-
-  // Available years (descending)
-  const years = [...new Set(allPayments.map(p => p.date.slice(0, 4)))].sort((a, b) => b - a);
-
-  // Populate year filter
   const select = document.getElementById('div-year-filter');
   if (select) {
     const current = divTabYearFilter;
@@ -2374,52 +2492,73 @@ function _renderDividendsTabContent() {
     }
   }
 
-  // Filter payments for selected period
   const filtered = divTabYearFilter === 'all'
     ? allPayments
-    : allPayments.filter(p => p.date.startsWith(divTabYearFilter));
+    : allPayments.filter(p => dividendCashDate(p).startsWith(divTabYearFilter));
 
-  _renderDivSummaryCards(filtered, sym, fmtAmt);
-  _renderDivAnnualChart(allPayments, sym, tax);
-  _renderDivPaymentsTable(filtered, allPayments, sym, fmtAmt, tax);
+  _renderDivSummaryCards(filtered, fxRates || {});
+  _renderDivAnnualChart(allPayments, fxRates || {});
+  _renderDivPaymentsTable(filtered, allPayments);
 }
 
-function _renderDivSummaryCards(filtered, sym, fmtAmt) {
+function _renderDivSummaryCards(filtered, fxRates) {
   const container = document.getElementById('div-summary-cards');
   if (!container) return;
 
-  const totalGross = filtered.reduce((s, p) => s + p.gross, 0);
-  const totalNet   = filtered.reduce((s, p) => s + p.net,   0);
-  const taxPaid    = totalGross - totalNet;
-  const count      = filtered.length;
-
+  const totals = dividendMoneyTotals(filtered, fxRates);
+  const pendingNote = totals.pendingCount === 1
+    ? '1 pending'
+    : totals.pendingCount + ' pending';
   const cards = [
-    { label: 'Total Received (net)', value: fmtAmt(totalNet),   accent: true  },
-    { label: 'Total Gross',          value: fmtAmt(totalGross), accent: false },
-    { label: 'Tax Paid',             value: fmtAmt(taxPaid),    accent: false },
-    { label: 'Payments',             value: String(count),       accent: false },
+    { label: 'Total Received (net)', value: totals.received.text, sub: 'Gross ' + totals.received.grossText, accent: true },
+    { label: 'Upcoming (net)', value: totals.pending.text, sub: pendingNote, accent: false },
+    { label: 'Tax withheld', value: totals.received.taxText, sub: 'On received dividends', accent: false },
+    { label: 'Payments', value: String(totals.receivedCount), sub: 'Received', accent: false },
   ];
 
   container.innerHTML = cards.map(c =>
     `<div class="summary-card${c.accent ? ' summary-card-accent' : ''}">` +
     `<div class="summary-card-label">${esc(c.label)}</div>` +
     `<div class="summary-card-value">${esc(c.value)}</div>` +
+    (c.sub ? `<div class="summary-card-gross">${esc(c.sub)}</div>` : '') +
     `</div>`
   ).join('');
 }
 
-function _renderDivAnnualChart(allPayments, sym, tax) {
+function _chartAmount(pmt, fxRates, singleCurrency) {
+  if (singleCurrency) return pmt.net;
+  const rate = fxForCurrency(pmt.currency, fxRates && fxRates[pmt.currency]);
+  return convertMoney(pmt.net, rate);
+}
+
+function _renderDivAnnualChart(allPayments, fxRates) {
   const chartCard = document.getElementById('div-annual-chart');
   if (!chartCard) return;
 
-  if (!allPayments.length) { chartCard.style.display = 'none'; return; }
-  chartCard.style.display = 'block';
+  const received = allPayments.filter(pmt => pmt.status !== 'pending');
+  if (!received.length) { chartCard.style.display = 'none'; return; }
 
+  const currencies = [...new Set(received.map(pmt => pmt.currency).filter(Boolean))];
+  const singleCurrency = currencies.length === 1 ? currencies[0] : null;
   const yearTotals = {};
-  for (const p of allPayments) {
-    const year = p.date.slice(0, 4);
-    yearTotals[year] = (yearTotals[year] || 0) + p.net;
+  let missingFx = false;
+  for (const pmt of received) {
+    const amount = _chartAmount(pmt, fxRates, singleCurrency);
+    if (amount == null) { missingFx = true; break; }
+    const year = dividendCashDate(pmt).slice(0, 4);
+    if (!year) continue;
+    yearTotals[year] = (yearTotals[year] || 0) + amount;
   }
+  if (missingFx) { chartCard.style.display = 'none'; return; }
+  chartCard.style.display = 'block';
+  const chartCurrency = singleCurrency || 'AUD';
+  const title = chartCard.querySelector('.chart-title');
+  if (title) {
+    title.textContent = singleCurrency
+      ? 'Net Dividends Received per Year'
+      : 'Net Dividends Received per Year (AUD)';
+  }
+
   const years  = Object.keys(yearTotals).sort();
   const values = years.map(y => yearTotals[y]);
 
@@ -2443,10 +2582,7 @@ function _renderDivAnnualChart(allPayments, sym, tax) {
       ctx.textAlign = 'center';
       meta.data.forEach((bar, i) => {
         const val = chart.data.datasets[0].data[i];
-        ctx.fillText(
-          sym + val.toLocaleString('en-US', { minimumFractionDigits: 2, maximumFractionDigits: 2 }),
-          bar.x, bar.y - 6
-        );
+        ctx.fillText(formatAmount(val, chartCurrency), bar.x, bar.y - 6);
       });
       ctx.restore();
     },
@@ -2464,18 +2600,18 @@ function _renderDivAnnualChart(allPayments, sym, tax) {
       layout: { padding: { top: 28 } },
       plugins: {
         legend:  { display: false },
-        tooltip: { callbacks: { label: ctx => ' ' + sym + ctx.parsed.y.toLocaleString('en-US', { minimumFractionDigits: 2, maximumFractionDigits: 2 }) } },
+        tooltip: { callbacks: { label: ctx => ' ' + formatAmount(ctx.parsed.y, chartCurrency) } },
       },
       scales: {
         x: { grid: { display: false }, ticks: { color: labelColor, font: { size: 12 } } },
-        y: { grid: { color: gridColor }, ticks: { color: labelColor, callback: v => sym + v.toFixed(0) } },
+        y: { grid: { color: gridColor }, ticks: { color: labelColor, callback: v => formatAmount(v, chartCurrency) } },
       },
     },
     plugins: [barLabelPlugin],
   });
 }
 
-function _renderDivPaymentsTable(filtered, allPayments, sym, fmtAmt, tax) {
+function _renderDivPaymentsTable(filtered, allPayments) {
   const container = document.getElementById('div-payments-container');
   if (!container) return;
 
@@ -2485,11 +2621,14 @@ function _renderDivPaymentsTable(filtered, allPayments, sym, fmtAmt, tax) {
     return;
   }
 
-  const sorted = [...filtered].sort((a, b) =>
-    divTabDateSortDir * (a.date < b.date ? 1 : a.date > b.date ? -1 : 0)
-  );
+  const sorted = [...filtered].sort((a, b) => {
+    const left = dividendCashDate(a);
+    const right = dividendCashDate(b);
+    return divTabDateSortDir * (left < right ? 1 : left > right ? -1 : 0);
+  });
 
   const sortIcon = divTabDateSortDir === -1 ? '↓' : '↑';
+  const tax = getWithholdingTax();
 
   const headerHTML =
     `<div class="section-title-row"><h3 class="section-title">Payments</h3></div>`;
@@ -2504,40 +2643,53 @@ function _renderDivPaymentsTable(filtered, allPayments, sym, fmtAmt, tax) {
   if (divTabYearFilter === 'all') {
     let currentYear = null;
     for (const pmt of sorted) {
-      const year = pmt.date.slice(0, 4);
+      const year = dividendCashDate(pmt).slice(0, 4);
       if (year !== currentYear) {
         currentYear = year;
         rowsHTML += `<tr class="div-year-separator-row"><td colspan="7">${esc(year)}</td></tr>`;
       }
-      rowsHTML += _divPaymentRowHTML(pmt, fmtAmt, tax);
+      rowsHTML += _divPaymentRowHTML(pmt, tax);
     }
   } else {
-    rowsHTML = sorted.map(pmt => _divPaymentRowHTML(pmt, fmtAmt, tax)).join('');
+    rowsHTML = sorted.map(pmt => _divPaymentRowHTML(pmt, tax)).join('');
   }
 
   container.innerHTML =
     headerHTML +
-    `<div class="table-wrap"><table class="data-table">` +
+    `<div class="table-wrap"><table class="data-table dividends-table">` +
     `<thead><tr>` +
-    `<th class="sortable" onclick="toggleDivTabDateSort()">Date <span class="sort-indicator active">${sortIcon}</span></th>` +
+    `<th class="sortable" onclick="toggleDivTabDateSort()">Pay date <span class="sort-indicator active">${sortIcon}</span></th>` +
     `<th>Ticker</th><th>Company</th><th>Shares</th>` +
     `<th>Amount (gross)</th><th>Tax</th><th>Amount (net)</th>` +
     `</tr></thead>` +
     `<tbody>${rowsHTML}</tbody>` +
     `</table></div>`;
+  attachTooltipListeners();
 }
 
-function _divPaymentRowHTML(pmt, fmtAmt, tax) {
+function _divPaymentRowHTML(pmt, tax) {
+  const pay = dividendCashDate(pmt);
+  const pending = pmt.status === 'pending';
+  const estimated = !!pmt.payDateEstimated;
+  const exLabel = pmt.date ? 'Ex-dividend ' + formatDate(pmt.date) : '';
+  const tip = estimated
+    ? 'Estimated pay date, from the usual gap between the ex-date and the pay date. ' + exLabel
+    : exLabel;
+  const dateLabel = (estimated ? '~ ' : '') + (pay ? formatDate(pay) : '—');
+  const badge = pending ? '<span class="div-badge-pending">Pending</span>' : '';
   return (
-    `<tr>` +
-    `<td>${esc(formatDate(pmt.date))}</td>` +
+    `<tr class="${pending ? 'div-row-pending' : ''}">` +
+    `<td class="div-pay-date"${tip ? ` data-tooltip="${esc(tip)}"` : ''}>` +
+    `<span class="div-pay-main${estimated ? ' div-pay-estimated' : ''}">${esc(dateLabel)}${badge}</span>` +
+    (pmt.date ? `<span class="div-ex-date">Ex ${esc(formatDate(pmt.date))}</span>` : '') +
+    `</td>` +
     `<td class="td-ticker-portfolio" onclick="analyzeStock('${esc(pmt.symbol)}')">` +
     `<span class="wl-ticker">${esc(pmt.symbol)}<span class="ticker-goto-icon">↗</span></span></td>` +
     `<td class="td-company">${esc(pmt.companyName)}</td>` +
     `<td>${pmt.shares != null ? Number(pmt.shares).toFixed(4) : '—'}</td>` +
-    `<td>${fmtAmt(pmt.gross)}</td>` +
+    `<td class="div-money">${formatAmount(pmt.gross, pmt.currency)}</td>` +
     `<td>${tax}%</td>` +
-    `<td>${fmtAmt(pmt.net)}</td>` +
+    `<td class="div-money">${formatAmount(pmt.net, pmt.currency)}</td>` +
     `</tr>`
   );
 }
@@ -2950,7 +3102,17 @@ function renderPortfolioIncome() {
     setPortfolioIncomeStatus('');
     return;
   }
-  const model = portfolioSnapshot(holdings, holdingQuotes, holdingFx, getWithholdingTax());
+  const transactions = {};
+  for (const row of portfolio) {
+    const symbol = ledgerSymbolKey(row && row.symbol);
+    if (!symbol) continue;
+    if (!transactions[symbol]) transactions[symbol] = [];
+    transactions[symbol].push(row);
+  }
+  const held = holdings.map(row => Object.assign({}, row, {
+    transactions: transactions[row.symbol] || [],
+  }));
+  const model = portfolioSnapshot(held, holdingQuotes, holdingFx, getWithholdingTax());
   summary.innerHTML = holdingsSummaryHTML(model);
   table.innerHTML = holdingsTableHTML(model);
   calendar.innerHTML = calendarHTML(model);

@@ -220,6 +220,75 @@ def test_calendar_month_end_does_not_drift():
     assert by_month["01"] == "2027-01-31"
 
 
+def test_passed_ex_date_stays_on_the_calendar_until_the_pay_date():
+    """UPS: ex-date 16 Nov 2026, payable 3 Dec 2026. On 29 Nov the cash is still ahead."""
+    rows = []
+    for year in (2024, 2025, 2026):
+        for month in (2, 5, 8, 11):
+            amount = 1.64 if (year, month) == (2026, 11) else 1.63
+            rows.append((year, month, 16, amount))
+    info = {
+        "currency": "USD",
+        "currentPrice": 100.0,
+        "dividendRate": 6.56,
+        "exDividendDate": "2026-11-16",
+        "dividendDate": "2026-12-03",
+    }
+    plan = main.dividend_income_plan(info, _series(rows), as_of=AS_OF)
+    found = _by_ex(plan)
+    pending = found["2026-11-16"]
+    assert pending["status"] == "announced"
+    assert pending["payDate"] == "2026-12-03"
+    assert pending["month"] == "2026-12"
+    assert abs(pending["amountPerShare"] - 1.64) < 1e-6
+    # The next quarter is still its own date. The unpaid dividend did not replace it.
+    assert found["2027-02-16"]["status"] == "projected"
+    assert found["2027-02-16"]["exDate"] == "2027-02-16"
+
+    on_pay_day = _by_ex(main.dividend_income_plan(info, _series(rows), as_of="2026-12-03"))
+    assert on_pay_day["2026-11-16"]["payDate"] == "2026-12-03"
+    after_pay_day = _by_ex(main.dividend_income_plan(info, _series(rows), as_of="2026-12-04"))
+    assert "2026-11-16" not in after_pay_day
+
+
+def test_unpaid_monthly_dividend_does_not_replace_the_next_ex_date():
+    rows = []
+    for year in (2025, 2026):
+        for month in range(1, 13):
+            if year == 2026 and month > 11:
+                continue
+            rows.append((year, month, 15, 0.10))
+    info = {
+        "currency": "USD",
+        "dividendRate": 1.20,
+        "exDividendDate": "2026-11-15",
+        "dividendDate": "2026-12-02",
+    }
+    plan = main.dividend_income_plan(info, _series(rows), as_of=AS_OF)
+    found = _by_ex(plan)
+    assert found["2026-11-15"]["status"] == "announced"
+    assert found["2026-11-15"]["payDate"] == "2026-12-02"
+    assert found["2026-11-15"]["month"] == "2026-12"
+    assert abs(found["2026-11-15"]["amountPerShare"] - 0.10) < 1e-6
+    assert found["2026-12-15"]["status"] == "projected"
+    assert found["2026-12-15"]["exDate"] == "2026-12-15"
+
+
+def test_a_pay_date_already_passed_does_not_return_to_the_calendar():
+    rows = []
+    for year in (2024, 2025, 2026):
+        for month in (2, 5, 8, 11):
+            rows.append((year, month, 16, 1.63))
+    info = {
+        "currency": "USD",
+        "dividendRate": 6.52,
+        "exDividendDate": "2026-11-16",
+        "dividendDate": "2026-11-20",
+    }
+    plan = main.dividend_income_plan(info, _series(rows), as_of=AS_OF)
+    assert "2026-11-16" not in _by_ex(plan)
+
+
 def test_missing_history_leaves_the_calendar_empty():
     plan = main.dividend_income_plan({"currency": "EUR", "dividendRate": 3}, None, as_of=AS_OF)
     assert plan["payments"] == []
@@ -240,5 +309,8 @@ if __name__ == "__main__":
     test_unix_ex_date_is_read_as_a_utc_calendar_day()
     test_one_payment_and_a_matching_rate_sets_the_frequency()
     test_calendar_month_end_does_not_drift()
+    test_passed_ex_date_stays_on_the_calendar_until_the_pay_date()
+    test_unpaid_monthly_dividend_does_not_replace_the_next_ex_date()
+    test_a_pay_date_already_passed_does_not_return_to_the_calendar()
     test_missing_history_leaves_the_calendar_empty()
     print("All portfolio calendar tests passed.")

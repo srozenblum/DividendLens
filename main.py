@@ -1720,25 +1720,186 @@ def shares_held_before_ex_date(transactions, ex_date) -> float:
     return total if total > _SHARE_EPS else 0.0
 
 
-def calculate_dividends_received(divs, transactions) -> list:
-    """Per-payment amounts using shares held before each ex-dividend date."""
+# Same window the income plan uses when it copies an announced ex-to-pay gap
+# onto later projected payments. A wider gap is a different dividend, not a lag.
+_PAY_LAG_MAX_DAYS = 60
+
+
+def ex_to_pay_lag_days(ex_date, pay_date):
+    """Days from the ex-date to the pay date, when that gap is reusable.
+
+    Zero is a same-day payment. A gap longer than `_PAY_LAG_MAX_DAYS` is not
+    the usual ex-to-pay lag, so callers must not reuse it.
+    """
+    if not isinstance(ex_date, datetime.date) or not isinstance(pay_date, datetime.date):
+        return None
+    if isinstance(ex_date, datetime.datetime):
+        ex_date = ex_date.date()
+    if isinstance(pay_date, datetime.datetime):
+        pay_date = pay_date.date()
+    lag = (pay_date - ex_date).days
+    if 0 <= lag <= _PAY_LAG_MAX_DAYS:
+        return lag
+    return None
+
+
+def _coerce_optional_date(value):
+    """Calendar date from a Yahoo field, an ISO string, or a date. None if blank."""
+    if value is None or value == "":
+        return None
+    try:
+        return _coerce_market_date(value)
+    except Exception:
+        return None
+
+
+def pay_date_for_ex(ex_date, announced_ex, announced_pay, latest=False):
+    """(pay date, estimated) for one ex-dividend date.
+
+    The published pay date is used when it belongs to this ex-date: the
+    announced ex-date is this one, or this is the latest dividend and the
+    published pay date still falls before the next announced ex-date. Every
+    other payment is the ex-date plus that ticker's current ex-to-pay lag,
+    and that date is estimated. Without a published pair there is no lag.
+    """
+    if isinstance(ex_date, datetime.datetime):
+        ex_date = ex_date.date()
+    if not isinstance(ex_date, datetime.date):
+        return None, False
+    announced_ex = _coerce_optional_date(announced_ex)
+    announced_pay = _coerce_optional_date(announced_pay)
+    if announced_ex is not None and announced_pay is not None and announced_pay < announced_ex:
+        # The pay date is not for the future ex-date. It can still be the
+        # cash date of the dividend that has already gone ex.
+        if (
+            latest
+            and announced_pay >= ex_date
+            and ex_to_pay_lag_days(ex_date, announced_pay) is not None
+        ):
+            return announced_pay, False
+        announced_pay = None
+    if (
+        announced_ex is not None
+        and announced_pay is not None
+        and announced_ex == ex_date
+        and ex_to_pay_lag_days(ex_date, announced_pay) is not None
+    ):
+        return announced_pay, False
+    if (
+        latest
+        and announced_ex is None
+        and announced_pay is not None
+        and ex_to_pay_lag_days(ex_date, announced_pay) is not None
+    ):
+        return announced_pay, False
+    lag = ex_to_pay_lag_days(announced_ex, announced_pay)
+    if lag is None:
+        return None, False
+    return ex_date + datetime.timedelta(days=lag), True
+
+
+def dividend_cash_status(ex_date, pay_date, today) -> str:
+    """Received only once the pay date has arrived. Pending until that day.
+
+    `today` is a calendar date, compared as a date so a UTC timestamp cannot
+    move the boundary. An unknown pay date does not invent a future cash
+    date: a past ex-date stays received, which is the old behaviour when
+    Yahoo publishes no pay date.
+    """
+    as_of = _as_of_date(today)
+    if isinstance(ex_date, datetime.datetime):
+        ex_date = ex_date.date()
+    if isinstance(pay_date, datetime.datetime):
+        pay_date = pay_date.date()
+    if isinstance(pay_date, datetime.date):
+        return "received" if pay_date <= as_of else "pending"
+    if isinstance(ex_date, datetime.date) and ex_date <= as_of:
+        return "received"
+    return "pending"
+
+
+def calculate_dividends_received(divs, transactions, announced_ex=None, announced_pay=None, today=None) -> list:
+    """Per-payment amounts using shares held before each ex-dividend date.
+
+    `date` stays the ex-dividend date. `payDate` is when the cash is due.
+    Status is received only when that pay date is on or before `today`.
+    """
     if divs is None or len(divs) == 0:
         return []
     items = divs.items() if hasattr(divs, "items") else divs
-    result = []
+    eligible = []
     for ts, amount_per_share in items:
         held = shares_held_before_ex_date(transactions, ts)
         if held <= _SHARE_EPS:
             continue
-        per_share = float(amount_per_share)
-        ex_date = _ex_dividend_date(ts)
+        per_share = safe_float(amount_per_share)
+        if per_share is None or per_share <= 0:
+            continue
+        try:
+            ex_date = _ex_dividend_date(ts)
+        except (TypeError, ValueError):
+            continue
+        eligible.append((ex_date, per_share, held))
+    if not eligible:
+        return []
+    as_of = _as_of_date(today) if today is not None else datetime.date.today()
+    latest_ex = max(ex_date for ex_date, _per_share, _held in eligible)
+    result = []
+    for ex_date, per_share, held in eligible:
+        pay_date, estimated = pay_date_for_ex(
+            ex_date,
+            announced_ex,
+            announced_pay,
+            latest=(ex_date == latest_ex),
+        )
         result.append({
             "date": ex_date.strftime("%Y-%m-%d"),
+            "exDate": ex_date.strftime("%Y-%m-%d"),
+            "payDate": pay_date.isoformat() if isinstance(pay_date, datetime.date) else None,
+            "payDateEstimated": bool(estimated) if isinstance(pay_date, datetime.date) else False,
             "amountPerShare": round(per_share, 4),
             "shares": round(held, 4),
             "totalAmount": round(per_share * held, 2),
+            "status": dividend_cash_status(ex_date, pay_date, as_of),
         })
     return result
+
+
+def _empty_dividends_received(symbol):
+    return {
+        "symbol": str(symbol or "").upper(),
+        "dividends": [],
+        "totalReceived": 0.0,
+        "totalPending": 0.0,
+        "currency": "USD",
+    }
+
+
+def _calendar_pay_date(value):
+    """Pay date from Yahoo's calendar Dividend Date, including a one-item list."""
+    found = _coerce_optional_date(value)
+    if found is not None:
+        return found
+    if isinstance(value, (list, tuple)):
+        for item in value:
+            found = _calendar_pay_date(item)
+            if found is not None:
+                return found
+        return None
+    text = str(value or "")
+    match = re.search(r"(\d{4})-(\d{2})-(\d{2})", text)
+    if match:
+        try:
+            return datetime.date(int(match.group(1)), int(match.group(2)), int(match.group(3)))
+        except ValueError:
+            return None
+    match = re.search(r"datetime\.date\((\d{4}),\s*(\d{1,2}),\s*(\d{1,2})\)", text)
+    if not match:
+        return None
+    try:
+        return datetime.date(int(match.group(1)), int(match.group(2)), int(match.group(3)))
+    except ValueError:
+        return None
 
 
 @app.get("/api/dividends-received")
@@ -1747,12 +1908,16 @@ async def dividends_received_endpoint(
     transactions: str = "",
     from_date: str = "",
     shares: float = 0,
+    today: str = "",
 ):
-    """Dividends actually received for one symbol.
+    """Dividends for one symbol, received only once the pay date has arrived.
 
     `transactions` is a JSON list of {date, shares, side} with side "buy" or
-    "sell". Dates are ex-dividend dates from yfinance. The legacy
-    `from_date` + `shares` query (a single buy) is still accepted.
+    "sell". Eligibility is still the shares held before each ex-dividend
+    date. `today` is the caller's local calendar date (YYYY-MM-DD). The
+    published pay date comes from info.dividendDate, or from the cached
+    calendar Dividend Date when info has none. `totalReceived` excludes
+    payments whose pay date is still ahead.
     """
     try:
         parsed = []
@@ -1765,25 +1930,55 @@ async def dividends_received_endpoint(
 
         normalized = normalize_transactions(parsed)
         if not normalized:
-            return {"symbol": symbol.upper(), "dividends": [], "totalReceived": 0.0, "currency": "USD"}
+            return _empty_dividends_received(symbol)
 
         def load_inputs():
             info = cached_info(symbol) or {}
             divs = cached_dividends(symbol)
-            return info, divs
+            # info already carries dividendDate. The calendar is a second
+            # Yahoo call, so it runs only when that field is missing.
+            calendar_pay = None
+            if not isinstance(info, dict) or _coerce_optional_date(info.get("dividendDate")) is None:
+                try:
+                    calendar_pay = cached_dividend_date(symbol)
+                except Exception:
+                    calendar_pay = None
+            return info, divs, calendar_pay
 
-        info, divs = await asyncio.to_thread(load_inputs)
+        info, divs, calendar_pay = await asyncio.to_thread(load_inputs)
         currency = info.get("currency", "USD") if isinstance(info, dict) else "USD"
-        result_divs = calculate_dividends_received(divs, normalized)
-        total_received = round(sum(d["totalAmount"] for d in result_divs), 2)
+        if not isinstance(currency, str) or not currency.strip():
+            currency = "USD"
+        announced_ex = _coerce_optional_date(info.get("exDividendDate")) if isinstance(info, dict) else None
+        announced_pay = _coerce_optional_date(info.get("dividendDate")) if isinstance(info, dict) else None
+        if announced_pay is None:
+            announced_pay = _calendar_pay_date(calendar_pay)
+        as_of = None
+        if str(today or "").strip():
+            try:
+                as_of = _as_of_date(today)
+            except (TypeError, ValueError):
+                as_of = None
+        result_divs = calculate_dividends_received(
+            divs,
+            normalized,
+            announced_ex=announced_ex,
+            announced_pay=announced_pay,
+            today=as_of,
+        )
+        for row in result_divs:
+            row["currency"] = currency
+        received = [row for row in result_divs if row.get("status") == "received"]
+        pending = [row for row in result_divs if row.get("status") == "pending"]
         return {
             "symbol": symbol.upper(),
             "dividends": result_divs,
-            "totalReceived": total_received,
+            "totalReceived": round(sum(row["totalAmount"] for row in received), 2),
+            "totalPending": round(sum(row["totalAmount"] for row in pending), 2),
             "currency": currency,
         }
     except Exception:
-        return {"symbol": symbol.upper(), "dividends": [], "totalReceived": 0.0, "currency": "USD"}
+        return _empty_dividends_received(symbol)
 
 
 # Quote currencies Yahoo prices in a minor unit. The dividendRate field on
@@ -2174,16 +2369,24 @@ def _build_income_plan(info, divs, as_of, month_count):
     dates = _projected_dates(past, frequency, as_of, window) if frequency else []
     announced = _coerce_market_date(info.get("exDividendDate")) if isinstance(info, dict) else None
     pay_date = _coerce_market_date(info.get("dividendDate")) if isinstance(info, dict) else None
-    if announced is not None and announced < as_of:
-        announced = None
-        pay_date = None
     if pay_date is not None and announced is not None and pay_date < announced:
+        pay_date = None
+    # Going ex is not the same as being paid. Keep an announced dividend on
+    # the calendar at its pay date until that cash date has arrived.
+    awaiting_payment = (
+        announced is not None
+        and announced < as_of
+        and isinstance(pay_date, datetime.date)
+        and pay_date >= as_of
+    )
+    if announced is not None and announced < as_of and not awaiting_payment:
+        announced = None
         pay_date = None
 
     # Each entry keeps the month the amount was estimated from, even if the
     # published ex-date moves it by a couple of weeks.
     entries = [{"ex": ex_date, "month_for_amount": ex_date.month, "status": "projected", "pay": None, "amount": None} for ex_date in dates]
-    if announced is not None:
+    if announced is not None and announced >= as_of:
         nearest = None
         if entries:
             nearest = min(entries, key=lambda entry: abs((entry["ex"] - announced).days))
@@ -2192,6 +2395,19 @@ def _build_income_plan(info, divs, as_of, month_count):
             nearest["status"] = "announced"
             nearest["pay"] = pay_date
         elif _month_key(announced) in set(window):
+            entries.append({
+                "ex": announced,
+                "month_for_amount": announced.month,
+                "status": "announced",
+                "pay": pay_date,
+                "amount": None,
+            })
+    elif awaiting_payment:
+        # Do not snap this onto the next projected ex-date. A monthly payer's
+        # next date is often within the snap window, and the unpaid dividend
+        # is a separate cash event.
+        pay_month_in = isinstance(pay_date, datetime.date) and _month_key(pay_date) in set(window)
+        if pay_month_in or _month_key(announced) in set(window):
             entries.append({
                 "ex": announced,
                 "month_for_amount": announced.month,
@@ -2220,31 +2436,38 @@ def _build_income_plan(info, divs, as_of, month_count):
                 "amount": amount,
             })
 
-    lag = None
-    if announced is not None and pay_date is not None:
-        lag_days = (pay_date - announced).days
-        if 0 <= lag_days <= 60:
-            lag = lag_days
+    lag = ex_to_pay_lag_days(announced, pay_date)
 
     by_month, flat_amount = _amounts_for_cycle(past, frequency, annual) if frequency else ({}, None)
+    known_amounts = {ex_date: amount for ex_date, amount in regular}
     window_set = set(window)
     rows = []
     seen = set()
     for entry in sorted(entries, key=lambda item: item["ex"]):
         ex_date = entry["ex"]
-        if ex_date in seen or ex_date < as_of:
-            continue
-        seen.add(ex_date)
-        amount = entry["amount"]
-        if amount is None:
-            amount = by_month.get(entry["month_for_amount"], flat_amount)
-        if amount is None or amount <= 0:
+        if ex_date in seen:
             continue
         paid = entry["pay"]
         if paid is None and entry["status"] == "announced" and ex_date == announced:
             paid = pay_date
         if paid is None and lag is not None and entry["status"] == "projected":
             paid = ex_date + datetime.timedelta(days=lag)
+        unpaid = (
+            entry["status"] == "announced"
+            and ex_date < as_of
+            and isinstance(paid, datetime.date)
+            and paid >= as_of
+        )
+        if ex_date < as_of and not unpaid:
+            continue
+        seen.add(ex_date)
+        amount = entry["amount"]
+        if amount is None and ex_date in known_amounts:
+            amount = known_amounts[ex_date]
+        if amount is None:
+            amount = by_month.get(entry["month_for_amount"], flat_amount)
+        if amount is None or amount <= 0:
+            continue
         cash_day = paid or ex_date
         month = _month_key(cash_day)
         if month not in window_set:
@@ -2267,8 +2490,10 @@ def dividend_income_plan(info, divs, as_of=None, months=12):
 
     The cadence is the same frequency logic the dividend history uses. A date
     Yahoo has published (exDividendDate, and dividendDate when it is present)
-    is marked announced. Later dates are projected. Missing history or a
-    missing rate leaves those fields empty. This never raises.
+    is marked announced. Later dates are projected. An announced dividend
+    whose ex-date has passed stays on the calendar at its pay date until
+    that pay date arrives. Missing history or a missing rate leaves those
+    fields empty. This never raises.
     """
     info = info if isinstance(info, dict) else {}
     try:
