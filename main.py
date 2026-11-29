@@ -186,7 +186,7 @@ def sustainability_warning(sector, industry, fcf_payout, fcf_deficit, dividend_c
 
 _SECTOR_NOTES = {
     "reit":    "REITs distribute most earnings as dividends. P/E ratio is not meaningful — focus on yield and P/B instead.",
-    "bank":    "For banks, Price/Book is more meaningful than P/E. A P/B below 1 means you're buying assets at a discount.",
+    "bank":    "Banks are scored on forward yield and P/E. Debt/EBITDA and Price/Book are not used in the recommendation.",
     "utility": "Utilities carry structural debt to fund infrastructure. Higher debt ratios are normal and generally not a concern.",
     "oil":     "Oil & Gas companies are cyclical — profits and dividends depend heavily on commodity prices. Best bought when oil prices are low, not high.",
     "tech":    "Technology companies often trade at higher P/E ratios. However, for a dividend strategy, prefer established tech companies with consistent payouts over high-growth names.",

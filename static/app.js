@@ -29,6 +29,9 @@ const METRICS = [
 
 const YIELD_FORWARD_TOOLTIP = 'The latest dividend, annualised, divided by the current price. It shows what the company would pay you if it keeps the current dividend. A forward yield at or above your minimum counts as a high yield.';
 const YIELD_TRAILING_TOOLTIP = 'The sum of dividends paid over the last 12 months, divided by the current price. This is the figure brokers such as Revolut usually show.';
+const YIELD_COLUMN_TOOLTIP = YIELD_FORWARD_TOOLTIP + ' The trailing 12-month yield for each row is in the info tip on that cell, and on the analysis page.';
+const DEBT_UNUSED_TOOLTIP = 'Debt/EBITDA is not used in the recommendation for banks and insurers. EBITDA is not a meaningful measure of a bank or an insurer, so this ratio does not change the label.';
+const BOOK_UNUSED_TOOLTIP = 'Price/Book is not used in the recommendation for banks and insurers. The label uses the forward yield, P/E, and a dividend cut when there is one.';
 
 const SCORE_CFG = {
   perScore: {
@@ -471,9 +474,52 @@ function addToWatchlist(symbol, name, sector, industry, recommendation, divYield
 
 function removeFromWatchlist(symbol) {
   saveWatchlist(getWatchlist().filter(i => i.symbol !== symbol));
+  saveRecHistory(pruneRecommendationHistory(readRecHistory(), getWatchlist().map(i => i.symbol)));
   if (currentView === 'watchlist') renderWatchlistTable();
   syncWlBtn();
   updateWlBadge();
+}
+
+// ===== Recommendation history =====
+
+function readRecHistory() {
+  try {
+    const parsed = JSON.parse(localStorage.getItem('dlRecHistory') || '{}');
+    if (parsed && typeof parsed === 'object' && !Array.isArray(parsed)) return parsed;
+  } catch (err) { /* keep the empty store */ }
+  return {};
+}
+
+function saveRecHistory(history) {
+  localStorage.setItem('dlRecHistory', JSON.stringify(history || {}));
+}
+
+function getRecHistory() {
+  return pruneRecommendationHistory(readRecHistory(), getWatchlist().map(item => item.symbol));
+}
+
+function syncRecHistory() {
+  saveRecHistory(getRecHistory());
+}
+
+function refreshRecHistoryViews() {
+  const block = document.getElementById('rec-history-block');
+  if (block) {
+    const html = recommendationHistorySectionHTML(currentTicker);
+    if (html) block.outerHTML = html;
+    else block.remove();
+  }
+  if (!document.querySelector('.note-textarea')) renderWatchlistTable();
+}
+
+function clearAllRecHistory() {
+  saveRecHistory(clearRecommendationHistory());
+  refreshRecHistoryViews();
+}
+
+function clearTickerRecHistory(symbol) {
+  saveRecHistory(forgetRecommendationHistory(getRecHistory(), symbol));
+  refreshRecHistoryViews();
 }
 
 function scoreInputsFromAnalysis(data) {
@@ -603,8 +649,9 @@ function renderWatchlistTable() {
       if (wlSort.col === 'rec')    { av = RECOMMENDATION_ORDER[itemRecommendation(a)] ?? 99; bv = RECOMMENDATION_ORDER[itemRecommendation(b)] ?? 99; }
       if (wlSort.col === 'sector') { av = mapSector(a.sector, a.industry || '', a.symbol); bv = mapSector(b.sector, b.industry || '', b.symbol); }
       if (wlSort.col === 'yield')  { av = a.divYield ?? -1; bv = b.divYield ?? -1; }
-      if (wlSort.col === 'trailingYield') { av = a.trailingDivYield ?? -1; bv = b.trailingDivYield ?? -1; }
       if (wlSort.col === 'per')    { av = a.per ?? 99999;   bv = b.per ?? 99999;   }
+      if (wlSort.col === 'debt')   { av = a.debtToEbitda ?? 99999; bv = b.debtToEbitda ?? 99999; }
+      if (wlSort.col === 'pb')     { av = a.priceToBook ?? 99999; bv = b.priceToBook ?? 99999; }
       if (av < bv) return -wlSort.dir;
       if (av > bv) return  wlSort.dir;
       return 0;
@@ -632,10 +679,11 @@ function renderWatchlistTable() {
       `<td><span class="wl-ticker">${esc(item.symbol)}</span></td>` +
       `<td class="td-company">${esc(item.name || '')}</td>` +
       `<td>${esc(sector)}</td>` +
-      `<td>${rb ? `<span class="rec-pill ${rb.cls}">${rb.label}</span>` : '—'}${watchlistWarningHTML(item)}</td>` +
-      `<td>${formatYieldPct(item.divYield)}</td>` +
-      `<td>${formatYieldPct(item.trailingDivYield)}${yieldGapHTML(item.yieldComparison)}</td>` +
+      `<td class="rec-cell">${rb ? `<span class="rec-pill ${rb.cls}">${rb.label}</span>` : '—'}${watchlistWarningHTML(item)}${recommendationChangeHTML(item.symbol)}</td>` +
+      `<td class="yield-cell">${formatYieldPct(item.divYield)}${yieldTipIcon(forwardYieldTooltip(item))}</td>` +
       `<td>${item.per != null ? item.per.toFixed(1) + 'x' : '—'}</td>` +
+      ratioCellHTML(item, 'debtToEbitda', v => v.toFixed(2) + 'x') +
+      ratioCellHTML(item, 'priceToBook', v => v.toFixed(2) + 'x') +
       `<td>${wt ? `<span class="wl-trend-plain" style="color:${wt.color}">${wt.icon} ${wt.label}</span>` : '—'}</td>` +
       `<td data-note-sym="${esc(item.symbol)}">${notePreviewHTML(item.notes || '', item.symbol)}</td>` +
       `<td><div class="table-actions">` +
@@ -655,9 +703,10 @@ function renderWatchlistTable() {
     `<th>Company</th>` +
     `<th class="sortable" onclick="setWlSort('sector')">Sector ${si('sector')}</th>` +
     `<th class="sortable" onclick="setWlSort('rec')" style="min-width:140px">Recommendation ${si('rec')}</th>` +
-    `<th class="sortable" onclick="setWlSort('yield')">Forward Yield ${yieldTipIcon(YIELD_FORWARD_TOOLTIP)} ${si('yield')}</th>` +
-    `<th class="sortable" onclick="setWlSort('trailingYield')">Trailing 12M Yield ${yieldTipIcon(YIELD_TRAILING_TOOLTIP)} ${si('trailingYield')}</th>` +
+    `<th class="sortable" onclick="setWlSort('yield')">Forward Yield ${yieldTipIcon(YIELD_COLUMN_TOOLTIP)} ${si('yield')}</th>` +
     `<th class="sortable" onclick="setWlSort('per')">PER ${si('per')}</th>` +
+    `<th class="sortable" onclick="setWlSort('debt')">Debt/EBITDA ${yieldTipIcon(metricTooltip('debtToEbitda'))} ${si('debt')}</th>` +
+    `<th class="sortable" onclick="setWlSort('pb')">P/B ${yieldTipIcon(metricTooltip('priceToBook'))} ${si('pb')}</th>` +
     `<th style="min-width:100px">Dividend Trend</th>` +
     `<th style="min-width:160px">Notes</th>` +
     `<th>Actions</th>` +
@@ -689,6 +738,121 @@ function setWlSort(col) {
   if (wlSort.col === col) wlSort.dir *= -1;
   else { wlSort.col = col; wlSort.dir = 1; }
   renderWatchlistTable();
+}
+
+function metricTooltip(key) {
+  const metric = METRICS.find(item => item.key === key);
+  return metric ? metric.tooltip : '';
+}
+
+function forwardYieldTooltip(item) {
+  const parts = [
+    YIELD_FORWARD_TOOLTIP,
+    'Trailing 12-month yield: ' + formatYieldPct(item && item.trailingDivYield) + '. ' + YIELD_TRAILING_TOOLTIP,
+  ];
+  const gap = yieldGapNote(item && item.yieldComparison);
+  if (gap) parts.push(gap.label + '. ' + gap.tooltip);
+  return parts.join(' ');
+}
+
+function ratioUnusedTooltip(key) {
+  return key === 'priceToBook' ? BOOK_UNUSED_TOOLTIP : DEBT_UNUSED_TOOLTIP;
+}
+
+function ratioCellHTML(item, key, fmt) {
+  const raw = item ? item[key] : null;
+  const number = raw == null ? null : Number(raw);
+  const text = number != null && Number.isFinite(number) ? fmt(number) : '—';
+  const excluded = ratiosExcludedFromScore(item && item.sector, item && item.industry).includes(key);
+  if (!excluded) return `<td>${text}</td>`;
+  return (
+    `<td class="ratio-unused">` +
+    `<span class="ratio-unused-value" data-tooltip="${esc(ratioUnusedTooltip(key))}" onclick="event.stopPropagation()">${text}</span>` +
+    `</td>`
+  );
+}
+
+function historyMetricsText(metrics) {
+  if (!metrics) return '';
+  const parts = [];
+  if (metrics.forwardYield != null) parts.push('Yield ' + Number(metrics.forwardYield).toFixed(2) + '%');
+  if (metrics.per != null) parts.push('P/E ' + Number(metrics.per).toFixed(1) + 'x');
+  if (metrics.minYield != null) {
+    const minYield = Number(metrics.minYield);
+    parts.push('min yield ' + (Number.isInteger(minYield) ? minYield.toFixed(1) : String(minYield)) + '%');
+  }
+  if (metrics.maxPer != null) {
+    const maxPer = Number(metrics.maxPer);
+    parts.push('max P/E ' + (Number.isInteger(maxPer) ? String(maxPer) : String(maxPer)) + 'x');
+  }
+  if (metrics.dividendCut === true) parts.push('dividend cut');
+  return parts.join(' · ');
+}
+
+function historyArrow(from, to) {
+  const before = RECOMMENDATION_ORDER[from];
+  const after = RECOMMENDATION_ORDER[to];
+  if (before == null || after == null || before === after) return '→';
+  return after < before ? '↗' : '↘';
+}
+
+function recommendationChangeHTML(symbol) {
+  const latest = latestRecommendationChange(getRecHistory(), symbol);
+  if (!latest) return '';
+  const today = localISODate();
+  const summary = formatRecommendationChange(latest, today);
+  const arrow = historyArrow(latest.from, latest.to);
+  const metrics = historyMetricsText(latest.metrics);
+  const entries = chronologicalRecommendationHistory(getRecHistory(), symbol).slice().reverse();
+  const list = entries.map(entry => {
+    const line = formatRecommendationChange(entry, today);
+    const detail = historyMetricsText(entry.metrics);
+    return (
+      `<li class="rec-history-item">` +
+      `<span class="rec-history-move">${esc(line)}</span>` +
+      (detail ? `<span class="rec-history-metrics">${esc(detail)}</span>` : '') +
+      `</li>`
+    );
+  }).join('');
+  return (
+    `<button type="button" class="rec-change" aria-expanded="false" aria-label="Recommendation changed: ${esc(summary)}. ${esc(metrics)}" onclick="event.stopPropagation();toggleRecHistory(this)">` +
+    `<span class="rec-change-arrow" aria-hidden="true">${arrow}</span>` +
+    `<span class="rec-change-text">${esc(summary)}</span>` +
+    `</button>` +
+    `<ul class="rec-history-pop hidden">${list}</ul>`
+  );
+}
+
+function toggleRecHistory(button) {
+  if (!button) return;
+  const pop = button.parentElement && button.parentElement.querySelector('.rec-history-pop');
+  if (!pop) return;
+  const open = pop.classList.toggle('hidden') === false;
+  button.setAttribute('aria-expanded', open ? 'true' : 'false');
+}
+
+function recommendationHistorySectionHTML(symbol) {
+  const entries = chronologicalRecommendationHistory(getRecHistory(), symbol).slice().reverse();
+  if (!entries.length) return '';
+  const today = localISODate();
+  const rows = entries.map(entry => {
+    const detail = historyMetricsText(entry.metrics);
+    return (
+      `<li class="rec-history-row">` +
+      `<span class="rec-history-move">${esc(formatRecommendationChange(entry, today))}</span>` +
+      (detail ? `<span class="rec-history-metrics">${esc(detail)}</span>` : '') +
+      `</li>`
+    );
+  }).join('');
+  return (
+    `<section class="rec-history-block" id="rec-history-block" aria-label="Recommendation history">` +
+    `<div class="rec-history-head">` +
+    `<div class="sustain-heading">Recommendation history</div>` +
+    `<button type="button" class="reset-defaults-btn" onclick="clearTickerRecHistory('${esc(symbol)}')">Clear</button>` +
+    `</div>` +
+    `<ul class="rec-history-list">${rows}</ul>` +
+    `</section>`
+  );
 }
 
 
@@ -813,6 +977,7 @@ function applyWatchlistRefresh(symbol, data) {
   if (!inputs) return false;
   const live = liveScores(data);
   const item = watchlist[index];
+  const previousItem = { ...item };
   Object.assign(item, {
     name: data.companyName || item.name,
     sector: data.sector || item.sector || '',
@@ -831,6 +996,15 @@ function applyWatchlistRefresh(symbol, data) {
     dividendCutRecent: inputs.dividendCutRecent,
     hasScoreInputs: true,
   });
+  const recorded = recordRefreshedRecommendation(getRecHistory(), {
+    source: 'refresh',
+    previousItem,
+    nextItem: item,
+    minYield: getMinYield(),
+    maxPer: getMaxPer(),
+    date: localISODate(),
+  });
+  if (recorded.recorded) saveRecHistory(recorded.history);
   saveWatchlist(watchlist);
   // One row at a time, on the main thread, so two results cannot overwrite
   // each other. Leave an open note alone.
@@ -1130,7 +1304,7 @@ function showError(msg) {
 
 // ===== Render Results =====
 
-function buildRecSummary(scores) {
+function buildRecSummary(scores, sector, industry) {
   const rec = scores.overallRecommendation;
   if (rec === 'avoid_no_dividends') return 'No dividends — not suited for this strategy';
   if (rec === 'insufficient_data')  return 'Insufficient data to evaluate';
@@ -1139,11 +1313,21 @@ function buildRecSummary(scores) {
   const perMap   = { buy: 'PER ✓', neutral: 'PER fair', expensive: 'PER expensive' };
   const yieldMap = { buy: 'Yield ✓', neutral: 'Yield moderate', low: 'Yield low', none: 'No yield' };
   const debtMap  = { safe: 'Debt safe', moderate: 'Debt moderate', high: 'Debt high' };
+  const skipDebt = ratiosExcludedFromScore(sector, industry).includes('debtToEbitda');
   if (perMap[scores.perScore])     parts.push(perMap[scores.perScore]);
   if (yieldMap[scores.yieldScore]) parts.push(yieldMap[scores.yieldScore]);
-  if (debtMap[scores.debtScore])   parts.push(debtMap[scores.debtScore]);
+  if (!skipDebt && debtMap[scores.debtScore]) parts.push(debtMap[scores.debtScore]);
   if (scores.sustainabilityWarning) parts.push('Dividend warning');
   return parts.join('  ·  ') || '—';
+}
+
+function analysisSectorIndustry(data) {
+  const src = data || currentAnalysis || {};
+  const stored = src.scoringInputs || {};
+  return {
+    sector: stored.sector !== undefined ? stored.sector : (src.sector || ''),
+    industry: stored.industry !== undefined ? stored.industry : (src.industry || ''),
+  };
 }
 
 function formatYieldPct(value) {
@@ -1339,7 +1523,8 @@ function updateAnalysisScoreDom(scores) {
   const text = recEl.querySelector('.rec-text');
   if (text) text.textContent = rec.text;
   const summary = recEl.querySelector('.rec-summary');
-  if (summary) summary.textContent = buildRecSummary(scores);
+  const where = analysisSectorIndustry(currentAnalysis);
+  if (summary) summary.textContent = buildRecSummary(scores, where.sector, where.industry);
   const root = document.getElementById('results-content');
   if (!root) return;
   for (const key of ['perScore', 'yieldScore', 'debtScore', 'bookScore', 'payoutScore']) {
@@ -1367,6 +1552,8 @@ function renderResults(data) {
 
   const divTooltip = 'Dividend trend shows whether the company has been growing, maintaining or cutting its dividend over the last 3 years. The historical comparison shows if the current yield is high or low relative to its own past.';
 
+  const where = analysisSectorIndustry(data);
+  const excludedRatios = ratiosExcludedFromScore(where.sector, where.industry);
   const metricsHTML = METRICS.map(({ key, label, scoreKey, fmt, tooltip }) => {
     const val  = metrics[key];
     const sv   = scores[scoreKey];
@@ -1374,6 +1561,17 @@ function renderResults(data) {
     const isNA = sv === 'not_applicable';
     const displayVal = isNA ? 'N/A' : (val != null ? fmt(val) : '—');
     const valCls     = (isNA || val == null) ? ' na' : '';
+    if (excludedRatios.includes(key)) {
+      const shown = val != null ? fmt(val) : '—';
+      return (
+        `<div class="metric-card metric-unused">` +
+        `<span class="info-icon" data-tooltip="${esc(ratioUnusedTooltip(key))}">ⓘ</span>` +
+        `<div class="m-label">${label}</div>` +
+        `<div class="m-value na">${shown}</div>` +
+        `<span class="score-badge s-gray">Not used</span>` +
+        `</div>`
+      );
+    }
 
     if (key === 'dividendYield') {
       let trendHTML = '';
@@ -1419,7 +1617,7 @@ function renderResults(data) {
   }).join('');
 
   const rec          = REC_CFG[scores.overallRecommendation] || REC_CFG.insufficient_data;
-  const recSummary   = buildRecSummary(scores);
+  const recSummary   = buildRecSummary(scores, where.sector, where.industry);
   const sustainFacts = sustainabilityFacts(sustainabilityInput(data));
   const sustainLine  = sustainFacts.warning
     ? `<div class="sustain-warn-line">⚠ ${esc(sustainabilityWarningText(sustainFacts))}</div>`
@@ -1471,6 +1669,7 @@ function renderResults(data) {
     sustainLine +
     sectorBanner +
     noteHTML +
+    recommendationHistorySectionHTML(ticker) +
 
     `<div class="metrics-grid">${metricsHTML}</div>` +
     sustainabilitySectionHTML(metrics) +
@@ -2544,7 +2743,7 @@ function exportWatchlistCSV() {
   const wl = getWatchlist();
   if (!wl.length) return;
   const today   = new Date().toISOString().split('T')[0];
-  const headers = ['Ticker', 'Company', 'Sector', 'Recommendation', 'Forward Yield (%)', 'Trailing 12M Yield (%)', 'PER', 'Dividend Trend', 'Sustainability', 'Notes'];
+  const headers = ['Ticker', 'Company', 'Sector', 'Recommendation', 'Forward Yield (%)', 'Trailing 12M Yield (%)', 'PER', 'Debt/EBITDA', 'Price/Book', 'Dividend Trend', 'Sustainability', 'Notes'];
   const rows    = wl.map(item => {
     const sector = mapSector(item.sector, item.industry || '', item.symbol);
     const recKey = itemRecommendation(item);
@@ -2565,6 +2764,8 @@ function exportWatchlistCSV() {
       item.divYield != null ? item.divYield.toFixed(2) : '',
       item.trailingDivYield != null ? item.trailingDivYield.toFixed(2) : '',
       item.per      != null ? item.per.toFixed(1)      : '',
+      item.debtToEbitda != null ? Number(item.debtToEbitda).toFixed(2) : '',
+      item.priceToBook != null ? Number(item.priceToBook).toFixed(2) : '',
       trend,
       facts && facts.warning ? 'Warning' : '',
       item.notes || '',
@@ -2907,31 +3108,45 @@ const globalTooltip = document.createElement('div');
 globalTooltip.id = 'global-tooltip';
 document.body.appendChild(globalTooltip);
 
+function positionTooltip(icon) {
+  globalTooltip.textContent = icon.dataset.tooltip || '';
+  globalTooltip.style.opacity = '1';
+  const ir  = icon.getBoundingClientRect();
+  const tw  = globalTooltip.offsetWidth;
+  const th  = globalTooltip.offsetHeight;
+  const pad = 8;
+  let top  = ir.top - th - pad;
+  let left = ir.left - tw + ir.width;
+  if (top < pad) top = ir.bottom + pad;
+  if (left < pad) left = pad;
+  if (left + tw > window.innerWidth - pad) left = window.innerWidth - tw - pad;
+  globalTooltip.style.top  = top  + 'px';
+  globalTooltip.style.left = left + 'px';
+}
+
+function hideGlobalTooltip() {
+  globalTooltip.style.opacity = '0';
+  document.querySelectorAll('[data-tip-open="1"]').forEach(el => { delete el.dataset.tipOpen; });
+}
+
 function attachTooltipListeners() {
-  document.querySelectorAll('.info-icon, .wl-warn-badge').forEach(icon => {
+  document.querySelectorAll('[data-tooltip]').forEach(icon => {
     if (icon.dataset.tipBound === '1') return;
     icon.dataset.tipBound = '1';
-    icon.addEventListener('mouseenter', () => {
-      globalTooltip.innerHTML = icon.dataset.tooltip;
-      globalTooltip.style.opacity = '1';
-
-      const ir  = icon.getBoundingClientRect();
-      const tw  = globalTooltip.offsetWidth;
-      const th  = globalTooltip.offsetHeight;
-      const pad = 8;
-
-      let top  = ir.top - th - pad;
-      let left = ir.left - tw + ir.width;
-
-      if (top < pad)                           top  = ir.bottom + pad;
-      if (left < pad)                          left = pad;
-      if (left + tw > window.innerWidth - pad) left = window.innerWidth - tw - pad;
-
-      globalTooltip.style.top  = top  + 'px';
-      globalTooltip.style.left = left + 'px';
-    });
-    icon.addEventListener('mouseleave', () => {
-      globalTooltip.style.opacity = '0';
+    icon.addEventListener('mouseenter', () => positionTooltip(icon));
+    icon.addEventListener('mouseleave', () => hideGlobalTooltip());
+    // Hover is unavailable on a phone. A tap opens the same tip, which is
+    // how the trailing yield stays readable in the watchlist.
+    if (icon.classList.contains('rec-change')) return;
+    icon.addEventListener('click', (event) => {
+      event.stopPropagation();
+      if (icon.dataset.tipOpen === '1') {
+        hideGlobalTooltip();
+        return;
+      }
+      hideGlobalTooltip();
+      icon.dataset.tipOpen = '1';
+      positionTooltip(icon);
     });
   });
 }
@@ -2982,6 +3197,7 @@ document.addEventListener('click', e => {
   if (!e.target.closest('.modal-search-wrap') && !e.target.closest('#modal-suggestions')) hideModalSugg();
   if (!e.target.closest('#holding-search-wrap') && !e.target.closest('#holding-suggestions')) hideHoldingSugg();
   if (!e.target.closest('#settings-btn')      && !e.target.closest('#settings-panel'))    closeSettings();
+  if (!e.target.closest('[data-tooltip]')) hideGlobalTooltip();
 });
 
 document.addEventListener('keydown', e => {
@@ -2994,6 +3210,7 @@ document.addEventListener('keydown', e => {
 
 initSettings();
 populateWlSectorFilter();
+syncRecHistory();
 updateWlBadge();
 updateHoldingsBadge();
 migratePortfolioSectors();

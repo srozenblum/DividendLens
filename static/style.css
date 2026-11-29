@@ -972,6 +972,89 @@ body.has-results .results-state { display: block; }
 
 .table-row-clickable { cursor: pointer; }
 
+.yield-cell { white-space: nowrap; }
+.data-table tbody td { vertical-align: top; }
+.rec-cell { min-width: 148px; }
+.rec-change {
+  display: flex;
+  align-items: baseline;
+  gap: 4px;
+  width: 100%;
+  max-width: 210px;
+  margin-top: 4px;
+  padding: 0;
+  border: 0;
+  background: none;
+  color: var(--text-muted);
+  font: inherit;
+  font-size: 11px;
+  line-height: 1.35;
+  text-align: left;
+  cursor: pointer;
+}
+.rec-change:hover { color: var(--text-secondary); }
+.rec-change-arrow { flex: 0 0 auto; color: var(--text-dim); }
+.rec-change-text { min-width: 0; }
+.rec-history-pop {
+  list-style: none;
+  margin: 6px 0 0;
+  padding: 6px 8px;
+  max-width: 220px;
+  background: var(--surface-2);
+  border-radius: 8px;
+}
+.rec-history-item { margin-top: 6px; }
+.rec-history-item:first-child { margin-top: 0; }
+.rec-history-move {
+  display: block;
+  color: var(--text-secondary);
+  font-size: 11px;
+  line-height: 1.35;
+}
+.rec-history-metrics {
+  display: block;
+  color: var(--text-dim);
+  font-size: 11px;
+  line-height: 1.35;
+}
+.ratio-unused { color: var(--text-dim); }
+.ratio-unused-value {
+  color: var(--text-dim);
+  cursor: help;
+  border-bottom: 1px dotted var(--text-dim);
+}
+
+.metric-card.metric-unused {
+  background: transparent;
+  border-style: dashed;
+}
+.metric-card.metric-unused .m-label,
+.metric-card.metric-unused .m-value,
+.metric-card.metric-unused .info-icon {
+  color: var(--text-dim);
+}
+.metric-card.metric-unused .m-value { font-weight: 600; }
+
+.rec-history-block { margin: 0 0 20px; }
+.rec-history-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  margin-bottom: 4px;
+}
+.rec-history-head .sustain-heading { margin: 0; }
+.rec-history-list { list-style: none; margin: 0; padding: 0; }
+.rec-history-row {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 4px 16px;
+  align-items: baseline;
+  padding: 8px 0;
+  border-top: 1px solid var(--border-soft);
+}
+.rec-history-row .rec-history-move { font-size: 13px; }
+
 .sortable { cursor: pointer; user-select: none; }
 .sortable:hover { color: var(--text); }
 
@@ -1587,6 +1670,9 @@ input[type="date"].form-input::-webkit-calendar-picker-indicator { filter: inver
   .summary-cards { grid-template-columns: repeat(2, 1fr); }
   .div-summary-grid { grid-template-columns: repeat(2, 1fr); }
   .wl-filters { flex-direction: column; }
+  .yield-pair { flex-direction: column; }
+  .rec-change { max-width: none; }
+  .rec-history-row { flex-direction: column; gap: 2px; }
 }
 
 

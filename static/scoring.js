@@ -46,6 +46,20 @@ function isOperatingInsurer(industry) {
   return ind.includes('insurance') && !ind.includes('broker');
 }
 
+// Debt/EBITDA and Price/Book stay on screen for an operating company.
+// Banks (including savings, mortgage and credit, per sectorProfile) and
+// operating insurers do not use either ratio in the recommendation, so
+// the watchlist and the analysis view grey them out. Insurance brokers
+// are operating companies and keep both. This does not change the score;
+// it only decides where those two figures are presented as unused.
+function ratiosExcludedFromScore(sector, industry) {
+  const profile = sectorProfile(sector, industry);
+  if (profile === 'bank' || isOperatingInsurer(industry)) {
+    return ['debtToEbitda', 'priceToBook'];
+  }
+  return [];
+}
+
 // "ffo" for REITs, "skipped" for banks and insurers, "fcf" otherwise.
 // Insurance brokers keep free cash flow. The bank profile matches
 // sectorProfile, including savings, mortgage and credit.
@@ -192,6 +206,8 @@ function recommendationForItem(item, minYield, maxPer) {
 if (typeof module !== 'undefined' && module.exports) {
   module.exports = {
     sectorProfile,
+    isOperatingInsurer,
+    ratiosExcludedFromScore,
     cashPayoutBasis,
     sustainabilityFacts,
     scoreMetrics,
