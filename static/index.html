@@ -34,6 +34,7 @@
         <button class="nav-tab active" data-view="analyze" onclick="switchView('analyze')">🔍 Analyze</button>
         <button class="nav-tab" data-view="watchlist" onclick="switchView('watchlist')">👁 Watchlist<span id="wl-badge" class="tab-count"></span></button>
         <button class="nav-tab" data-view="portfolio" onclick="switchView('portfolio')">📊 Portfolio</button>
+        <button class="nav-tab" data-view="my-portfolio" onclick="switchView('my-portfolio')">🇦🇺 My Portfolio</button>
         <button class="nav-tab" data-view="dividends" onclick="switchView('dividends')">💰 Dividends</button>
       </nav>
       <button id="settings-btn" class="settings-btn" onclick="toggleSettings()" title="Settings" aria-label="Open settings">🔧</button>
@@ -202,6 +203,33 @@
     </div>
   </div>
 
+  <!-- ===== View: My Portfolio ===== -->
+  <div id="view-my-portfolio" class="view">
+    <div class="view-container">
+      <div class="view-header">
+        <h2 class="view-title">My Portfolio</h2>
+        <div class="view-header-right">
+          <button id="holdings-refresh-btn" class="wl-refresh-btn" onclick="refreshHoldings()">↻ Refresh</button>
+        </div>
+      </div>
+      <p class="my-portfolio-note">Share counts stay in this browser. Annual income is the forward dividend per share times your shares. Net uses the withholding tax in Settings. AUD uses a live Yahoo rate.</p>
+      <form id="holding-form" class="holding-form" onsubmit="submitHoldingForm(event)">
+        <div class="form-group">
+          <label class="form-label" for="holding-symbol">Ticker</label>
+          <input type="text" id="holding-symbol" class="form-input" placeholder="AAPL or SAN.PA" autocomplete="off" spellcheck="false" oninput="onHoldingSymbolInput()">
+        </div>
+        <div class="form-group">
+          <label class="form-label" for="holding-shares">Shares</label>
+          <input type="text" id="holding-shares" class="form-input" inputmode="decimal" placeholder="10.5">
+        </div>
+        <button type="submit" class="btn-primary">Add holding</button>
+      </form>
+      <div id="holding-form-error" class="modal-error hidden"></div>
+      <p id="my-portfolio-status" class="my-portfolio-status" role="status"></p>
+      <div id="my-portfolio-body"></div>
+    </div>
+  </div>
+
   <!-- ===== View: Dividends ===== -->
   <div id="view-dividends" class="view">
     <div class="view-container">
@@ -235,6 +263,10 @@
     <button class="mobile-tab" data-view="portfolio" onclick="switchView('portfolio')">
       <span class="mobile-tab-icon">📊</span>
       <span>Portfolio</span>
+    </button>
+    <button class="mobile-tab" data-view="my-portfolio" onclick="switchView('my-portfolio')">
+      <span class="mobile-tab-icon">🇦🇺</span>
+      <span>My Portfolio</span>
     </button>
     <button class="mobile-tab" data-view="dividends" onclick="switchView('dividends')">
       <span class="mobile-tab-icon">💰</span>
@@ -313,8 +345,36 @@
     </div>
   </div>
 
+  <!-- Holding modal -->
+  <div id="holding-overlay" class="modal-overlay hidden" onclick="closeHoldingModal()"></div>
+  <div id="holding-modal" class="modal hidden">
+    <div class="modal-header">
+      <h3 class="modal-title" id="holding-modal-title">Add to My Portfolio</h3>
+      <button class="modal-close" onclick="closeHoldingModal()">×</button>
+    </div>
+    <div class="modal-body">
+      <div class="form-group">
+        <label class="form-label" for="holding-modal-symbol">Ticker</label>
+        <input type="text" id="holding-modal-symbol" class="form-input" autocomplete="off" spellcheck="false" readonly>
+      </div>
+      <input type="hidden" id="holding-modal-name">
+      <div class="form-group">
+        <label class="form-label" for="holding-modal-shares">Shares</label>
+        <input type="text" id="holding-modal-shares" class="form-input" inputmode="decimal" placeholder="10.5">
+      </div>
+      <p class="my-portfolio-note">Fractions are allowed. Saving replaces the share count for this ticker.</p>
+      <div id="holding-modal-error" class="modal-error hidden"></div>
+    </div>
+    <div class="modal-footer">
+      <button class="btn-secondary hidden" id="holding-modal-remove" onclick="removeHoldingFromModal()">Remove</button>
+      <button class="btn-secondary" onclick="closeHoldingModal()">Cancel</button>
+      <button class="btn-primary" onclick="submitHoldingModal()">Save</button>
+    </div>
+  </div>
+
   <script src="scoring.js"></script>
   <script src="withholding.js"></script>
+  <script src="portfolio.js"></script>
   <script src="app.js"></script>
 </body>
 </html>

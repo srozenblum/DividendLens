@@ -20,6 +20,8 @@ DIVIDEND_TTL_SECONDS = 18 * 60 * 60
 STATEMENT_TTL_SECONDS = 18 * 60 * 60
 HISTORY_TTL_SECONDS = 20 * 60
 CALENDAR_TTL_SECONDS = 12 * 60 * 60
+# FX moves during the session. Short enough that a refresh picks up a new rate.
+FX_TTL_SECONDS = 10 * 60
 
 # A full watchlist plus a few open analyses. Oldest entries are dropped first.
 CACHE_MAX_ENTRIES = 512
@@ -310,3 +312,60 @@ def cached_dividend_date(symbol, fresh=False):
         return None
 
     return cached_load(key, CALENDAR_TTL_SECONDS, load, fresh=fresh)
+
+
+def _positive_price(value):
+    try:
+        number = float(value)
+    except (TypeError, ValueError):
+        return None
+    if number != number or number <= 0 or number == float("inf"):
+        return None
+    return number
+
+
+def _fx_price(ticker):
+    """Last price of an FX pair. None when Yahoo has no usable quote."""
+    fast = None
+    try:
+        fast = getattr(ticker, "fast_info", None)
+    except Exception:
+        fast = None
+    if fast is not None:
+        for key in ("last_price", "lastPrice", "regularMarketPrice", "previous_close", "previousClose"):
+            price = None
+            try:
+                if hasattr(fast, "get"):
+                    price = _positive_price(fast.get(key))
+                if price is None:
+                    price = _positive_price(getattr(fast, key, None))
+            except Exception:
+                price = None
+            if price is not None:
+                return price
+    info = None
+    try:
+        info = ticker.info
+    except Exception:
+        info = None
+    if isinstance(info, dict):
+        for key in ("regularMarketPrice", "currentPrice", "previousClose"):
+            price = _positive_price(info.get(key))
+            if price is not None:
+                return price
+    return None
+
+
+def cached_fx_rate(pair, fresh=False):
+    """AUD per one unit of the quoted pair, e.g. USDAUD=X.
+
+    A missing quote is cached for the short FX TTL so a batch of holdings
+    does not retry the same pair once per ticker. Failures still propagate
+    and are not cached.
+    """
+    key = ("fx", _symbol_key(pair))
+
+    def load():
+        return _fx_price(yf.Ticker(pair))
+
+    return cached_load(key, FX_TTL_SECONDS, load, fresh=fresh)

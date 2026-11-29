@@ -172,6 +172,7 @@ function getWithholdingTax() {
 function refreshWithholdingViews() {
   _renderDividendsFromCache();
   if (currentView === 'dividends') _renderDividendsTabContent();
+  renderMyPortfolio();
 }
 
 function onWithholdingTaxInput(val) {
@@ -324,6 +325,7 @@ function switchView(view) {
     renderWlTimestamp();
   }
   if (view === 'portfolio') renderPortfolio();
+  if (view === 'my-portfolio') showMyPortfolio();
   if (view === 'dividends') renderDividendsView();
 }
 
@@ -630,6 +632,7 @@ function renderWatchlistTable() {
       `<td data-note-sym="${esc(item.symbol)}">${notePreviewHTML(item.notes || '', item.symbol)}</td>` +
       `<td><div class="table-actions">` +
       `<button class="table-btn-analyze" onclick="event.stopPropagation();analyzeStock('${esc(item.symbol)}')">Analyze</button>` +
+      `<button class="table-btn-hold" data-symbol="${esc(item.symbol)}" data-name="${esc(item.name || '')}" onclick="event.stopPropagation();openHoldingFromButton(this)" title="${holdingButtonLabel(item.symbol) === 'Add holding' ? 'Add to My Portfolio' : 'Edit holding'}">${esc(watchlistHoldLabel(item.symbol))}</button>` +
       `<button class="table-btn-remove" title="Remove" onclick="event.stopPropagation();removeFromWatchlist('${esc(item.symbol)}')">×</button>` +
       `</div></td>` +
       `</tr>`
@@ -1437,6 +1440,7 @@ function renderResults(data) {
     `<button id="wl-btn" class="wl-star-btn ${inList ? 'in-list' : ''}" onclick="toggleWatchlist()" title="${inList ? 'Remove from watchlist' : 'Add to watchlist'}">` +
     (inList ? '★ In Watchlist' : '☆ Watchlist') +
     `</button>` +
+    `<button id="hold-btn" class="wl-star-btn" onclick="openHoldingForCurrent()"></button>` +
     `</div>` +
     `<div class="co-meta">` +
     `<span class="ticker-badge">${esc(ticker)}</span>` +
@@ -1471,6 +1475,7 @@ function renderResults(data) {
 
   renderChart(priceHistory);
   attachTooltipListeners();
+  syncHoldBtn();
   window.scrollTo({ top: 0, behavior: 'smooth' });
 }
 
@@ -2598,6 +2603,399 @@ function exportSummaryCSV() {
 }
 
 
+// ===== My Portfolio =====
+
+let holdingsStatusText = '';
+let holdingsRefreshToken = 0;
+let holdingRemoveSymbol = null;
+
+function formatShares(shares) {
+  const n = Number(shares);
+  if (!Number.isFinite(n)) return '';
+  return String(Math.round(n * 1e6) / 1e6);
+}
+
+function formatShareLabel(shares) {
+  const text = formatShares(shares);
+  return text === '1' ? '1 share' : text + ' shares';
+}
+
+function holdingButtonLabel(symbol) {
+  const parsed = parseHoldingSymbol(symbol);
+  if (!parsed.ok) return 'Add holding';
+  const held = readHoldings(localStorage).find(item => item.symbol === parsed.symbol);
+  if (!held) return 'Add holding';
+  return formatShareLabel(held.shares);
+}
+
+function watchlistHoldLabel(symbol) {
+  return holdingButtonLabel(symbol) === 'Add holding' ? 'Hold' : 'Edit';
+}
+
+function syncHoldBtn() {
+  const btn = document.getElementById('hold-btn');
+  if (!btn || !currentTicker) return;
+  const label = holdingButtonLabel(currentTicker);
+  const held = label !== 'Add holding';
+  btn.textContent = held ? label : '＋ My Portfolio';
+  btn.title = held ? 'Edit holding in My Portfolio' : 'Add to My Portfolio';
+  btn.className = 'wl-star-btn' + (held ? ' in-list' : '');
+}
+
+function formatPortfolioMoney(amount, currency) {
+  if (amount == null || !Number.isFinite(Number(amount))) return 'n/a';
+  const num = Number(amount).toLocaleString('en-AU', { minimumFractionDigits: 2, maximumFractionDigits: 2 });
+  return currency ? currency + ' ' + num : num;
+}
+
+function formatYieldValue(value) {
+  if (value == null || !Number.isFinite(Number(value))) return 'n/a';
+  return Number(value).toFixed(2) + '%';
+}
+
+const PORTFOLIO_MONTHS = ['Jan', 'Feb', 'Mar', 'Apr', 'May', 'Jun', 'Jul', 'Aug', 'Sep', 'Oct', 'Nov', 'Dec'];
+
+function formatMonthLabel(ym) {
+  const parts = String(ym || '').split('-');
+  const year = Number(parts[0]);
+  const month = Number(parts[1]);
+  if (!year || month < 1 || month > 12) return String(ym || 'n/a');
+  return PORTFOLIO_MONTHS[month - 1] + ' ' + year;
+}
+
+function calendarStatusLabel(bucket) {
+  if (!bucket) return 'Projected';
+  if (bucket.announced && bucket.projected) return 'Announced + projected';
+  if (bucket.announced) return 'Announced';
+  return 'Projected';
+}
+
+function showHoldingError(id, message) {
+  const el = document.getElementById(id);
+  if (!el) return;
+  if (!message) {
+    el.textContent = '';
+    el.classList.add('hidden');
+    return;
+  }
+  el.textContent = message;
+  el.classList.remove('hidden');
+}
+
+function saveHoldingInput(symbol, shares, companyName) {
+  const current = readHoldings(localStorage);
+  const result = upsertHolding(current, { symbol, shares, companyName });
+  if (!result.ok) return result;
+  writeHoldings(localStorage, result.holdings);
+  holdingRemoveSymbol = null;
+  syncHoldBtn();
+  if (currentView === 'watchlist') renderWatchlistTable();
+  return result;
+}
+
+function onHoldingSymbolInput() {
+  const input = document.getElementById('holding-symbol');
+  const button = document.querySelector('#holding-form button[type="submit"]');
+  const sharesInput = document.getElementById('holding-shares');
+  if (!input || !button) return;
+  const parsed = parseHoldingSymbol(input.value);
+  const existing = parsed.ok
+    ? readHoldings(localStorage).find(item => item.symbol === parsed.symbol)
+    : null;
+  button.textContent = existing ? 'Save shares' : 'Add holding';
+  if (existing && sharesInput && !String(sharesInput.value || '').trim()) {
+    sharesInput.value = formatShares(existing.shares);
+  }
+}
+
+function submitHoldingForm(event) {
+  if (event) event.preventDefault();
+  const symbol = document.getElementById('holding-symbol')?.value || '';
+  const shares = document.getElementById('holding-shares')?.value || '';
+  const result = saveHoldingInput(symbol, shares, '');
+  if (!result.ok) {
+    showHoldingError('holding-form-error', result.error);
+    return;
+  }
+  showHoldingError('holding-form-error', '');
+  const symbolInput = document.getElementById('holding-symbol');
+  const sharesInput = document.getElementById('holding-shares');
+  const submit = document.querySelector('#holding-form button[type="submit"]');
+  if (symbolInput) symbolInput.value = '';
+  if (sharesInput) sharesInput.value = '';
+  if (submit) submit.textContent = 'Add holding';
+  refreshHoldings();
+}
+
+function openHoldingModal(symbol, companyName) {
+  const parsed = parseHoldingSymbol(symbol || '');
+  const ticker = parsed.ok ? parsed.symbol : String(symbol || '').trim().toUpperCase();
+  const existing = readHoldings(localStorage).find(item => item.symbol === ticker);
+  const symbolInput = document.getElementById('holding-modal-symbol');
+  const sharesInput = document.getElementById('holding-modal-shares');
+  const nameInput = document.getElementById('holding-modal-name');
+  const title = document.getElementById('holding-modal-title');
+  const removeBtn = document.getElementById('holding-modal-remove');
+  if (symbolInput) symbolInput.value = ticker;
+  if (nameInput) nameInput.value = companyName || (existing && existing.companyName) || '';
+  if (sharesInput) sharesInput.value = existing ? formatShares(existing.shares) : '';
+  if (title) title.textContent = existing ? 'Edit holding' : 'Add to My Portfolio';
+  if (removeBtn) removeBtn.classList.toggle('hidden', !existing);
+  showHoldingError('holding-modal-error', parsed.ok ? '' : parsed.error);
+  document.getElementById('holding-overlay')?.classList.remove('hidden');
+  document.getElementById('holding-modal')?.classList.remove('hidden');
+  if (sharesInput) sharesInput.focus();
+}
+
+function openHoldingFromButton(button) {
+  if (!button) return;
+  openHoldingModal(button.dataset.symbol || '', button.dataset.name || '');
+}
+
+function openHoldingForCurrent() {
+  if (!currentTicker) return;
+  openHoldingModal(currentTicker, currentName || '');
+}
+
+function closeHoldingModal() {
+  document.getElementById('holding-overlay')?.classList.add('hidden');
+  document.getElementById('holding-modal')?.classList.add('hidden');
+}
+
+function submitHoldingModal() {
+  const symbol = document.getElementById('holding-modal-symbol')?.value || '';
+  const shares = document.getElementById('holding-modal-shares')?.value || '';
+  const name = document.getElementById('holding-modal-name')?.value || '';
+  const result = saveHoldingInput(symbol, shares, name);
+  if (!result.ok) {
+    showHoldingError('holding-modal-error', result.error);
+    return;
+  }
+  closeHoldingModal();
+  refreshHoldings();
+}
+
+function removeHoldingFromModal() {
+  const symbol = document.getElementById('holding-modal-symbol')?.value || '';
+  writeHoldings(localStorage, removeHolding(readHoldings(localStorage), symbol));
+  closeHoldingModal();
+  syncHoldBtn();
+  if (currentView === 'watchlist') renderWatchlistTable();
+  renderMyPortfolio();
+}
+
+function requestRemoveHolding(symbol) {
+  if (holdingRemoveSymbol === symbol) {
+    writeHoldings(localStorage, removeHolding(readHoldings(localStorage), symbol));
+    holdingRemoveSymbol = null;
+    syncHoldBtn();
+    renderMyPortfolio();
+    return;
+  }
+  holdingRemoveSymbol = symbol;
+  renderMyPortfolio();
+}
+
+function applyHoldingQuote(symbol, data) {
+  const parsed = parseHoldingSymbol(symbol);
+  if (!parsed.ok || !data || !data.dividendPlan || typeof data.dividendPlan !== 'object') return false;
+  const holdings = readHoldings(localStorage);
+  const index = holdings.findIndex(item => item.symbol === parsed.symbol);
+  if (index === -1) return false;
+  holdings[index].plan = data.dividendPlan;
+  if (data.companyName) holdings[index].companyName = String(data.companyName);
+  writeHoldings(localStorage, holdings);
+  return true;
+}
+
+function showMyPortfolio() {
+  const holdings = readHoldings(localStorage);
+  renderMyPortfolio();
+  if (holdings.some(item => !item.plan)) refreshHoldings();
+}
+
+async function refreshHoldings() {
+  const token = ++holdingsRefreshToken;
+  const btn = document.getElementById('holdings-refresh-btn');
+  const status = document.getElementById('my-portfolio-status');
+  const holdings = readHoldings(localStorage);
+  if (!holdings.length) {
+    holdingsStatusText = '';
+    if (status) status.textContent = '';
+    renderMyPortfolio();
+    return;
+  }
+  if (btn) {
+    btn.disabled = true;
+    btn.textContent = '↻ Refreshing…';
+  }
+  const started = performance.now();
+  const failed = [];
+  const pending = new Set(holdings.map(item => item.symbol));
+  try {
+    const res = await fetch('/api/watchlist', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({
+        symbols: holdings.map(item => item.symbol),
+        min_yield: getMinYield(),
+        max_per: getMaxPer(),
+      }),
+    });
+    if (!res.ok || !res.body) throw new Error('bad response');
+    await readNdjson(res.body, (item) => {
+      const symbol = item && item.symbol;
+      const parsed = parseHoldingSymbol(symbol || '');
+      const key = parsed.ok ? parsed.symbol : String(symbol || '').toUpperCase();
+      if (item && item.ok && applyHoldingQuote(symbol, item.data)) pending.delete(key);
+      else if (key) {
+        pending.delete(key);
+        failed.push(key);
+      }
+    });
+  } catch (_) {
+    pending.forEach(symbol => failed.push(symbol));
+    pending.clear();
+  }
+  if (token !== holdingsRefreshToken) return;
+  pending.forEach(symbol => failed.push(symbol));
+  const seconds = (performance.now() - started) / 1000;
+  const shown = seconds.toFixed(1);
+  const noun = holdings.length === 1 ? 'holding' : 'holdings';
+  const refreshed = holdings.length - failed.length;
+  let text;
+  if (!failed.length) {
+    text = holdings.length + ' ' + noun + ' refreshed in ' + shown + 's.';
+  } else if (!refreshed) {
+    text = 'Could not refresh ' + holdings.length + ' ' + noun + ' (' + failed.join(', ') + '). Previous figures kept.';
+  } else {
+    text = refreshed + ' of ' + holdings.length + ' holdings refreshed in ' + shown + 's. Failed: ' + failed.join(', ') + '. Previous figures kept.';
+  }
+  holdingsStatusText = text;
+  if (status) {
+    status.textContent = text;
+    status.classList.toggle('is-error', failed.length > 0);
+  }
+  if (btn) {
+    btn.disabled = false;
+    btn.textContent = '↻ Refresh';
+  }
+  renderMyPortfolio();
+}
+
+function renderMyPortfolio() {
+  const body = document.getElementById('my-portfolio-body');
+  if (!body) return;
+  const holdings = readHoldings(localStorage);
+  const rate = getWithholdingTax();
+  if (!holdings.length) {
+    body.innerHTML = '<p class="empty-state-view">No holdings yet. Add a ticker and the number of shares, or use Add holding on the watchlist and the analysis page.</p>';
+    return;
+  }
+
+  const rows = holdings.map(holding => {
+    const plan = holding.plan || {};
+    const income = holdingIncome(
+      plan.forwardAnnualPerShare,
+      holding.shares,
+      rate,
+      plan.audPerUnit,
+      plan.currentPrice,
+    );
+    return { holding, plan, income };
+  });
+  const summary = portfolioSummary(rows.map(row => row.income));
+  const calendar = combineCalendarAud(rows.map(row => ({
+    payments: row.plan.payments || [],
+    shares: row.holding.shares,
+    fx: row.plan.audPerUnit,
+  })), rate);
+
+  const cards = [
+    { label: 'Market value', value: formatPortfolioMoney(summary.marketValueAud, 'AUD') },
+    { label: 'Gross annual dividend', value: formatPortfolioMoney(summary.grossAud, 'AUD') },
+    { label: 'Net annual dividend', value: formatPortfolioMoney(summary.netAud, 'AUD'), accent: true },
+    { label: 'Portfolio yield', value: formatYieldValue(summary.yieldPercent) },
+  ];
+  const note = summary.complete
+    ? 'Portfolio yield is the gross annual dividend in AUD divided by market value in AUD. Withholding tax is ' + rate + '%.'
+    : 'Some holdings are missing a price, a dividend rate, or an AUD rate, so those figures are n/a and the portfolio yield is n/a. Withholding tax is ' + rate + '%.';
+
+  const tableRows = rows.map(({ holding, plan, income }) => {
+    const removing = holdingRemoveSymbol === holding.symbol;
+    const schedule = plan.frequencyLabel || 'n/a';
+    const estimate = plan.forwardSource === 'history' ? '<span class="hold-est">Estimated from recent payments</span>' : '';
+    return (
+      '<tr>' +
+      '<td><span class="wl-ticker">' + esc(holding.symbol) + '</span>' + estimate + '</td>' +
+      '<td class="td-company">' + esc(holding.companyName || '—') + '</td>' +
+      '<td>' + esc(formatShares(holding.shares)) + '</td>' +
+      '<td>' + esc(schedule) + '</td>' +
+      '<td class="nowrap">' + esc(formatPortfolioMoney(plan.currentPrice, plan.currency)) + '</td>' +
+      '<td class="money-stack">' + esc(formatPortfolioMoney(income.marketValue, plan.currency)) +
+        '<span class="money-sub">' + esc(formatPortfolioMoney(income.marketValueAud, 'AUD')) + '</span></td>' +
+      '<td class="money-stack">' + esc(formatPortfolioMoney(income.gross, plan.currency)) +
+        '<span class="money-sub">' + esc(formatPortfolioMoney(income.grossAud, 'AUD')) + '</span></td>' +
+      '<td class="money-stack">' + esc(formatPortfolioMoney(income.net, plan.currency)) +
+        '<span class="money-sub">' + esc(formatPortfolioMoney(income.netAud, 'AUD')) + '</span></td>' +
+      '<td>' + esc(formatYieldValue(income.yieldPercent)) + '</td>' +
+      '<td><div class="table-actions">' +
+      '<button class="table-btn-hold" data-symbol="' + esc(holding.symbol) + '" data-name="' + esc(holding.companyName || '') + '" onclick="openHoldingFromButton(this)">Edit</button>' +
+      '<button class="table-btn-hold' + (removing ? ' danger' : '') + '" data-symbol="' + esc(holding.symbol) + '" onclick="requestRemoveHolding(this.dataset.symbol)">' +
+      (removing ? 'Confirm' : 'Remove') + '</button>' +
+      '</div></td>' +
+      '</tr>'
+    );
+  }).join('');
+
+  let calendarHTML;
+  if (!calendar.months.length) {
+    calendarHTML = '<p class="empty-state-view">n/a — not enough recent payment history to project the next 12 months.</p>';
+  } else {
+    const known = calendar.months.filter(month => !month.incomplete && month.netAud != null);
+    const maxNet = known.reduce((max, month) => Math.max(max, month.netAud), 0);
+    const bars = calendar.months.map(month => {
+      const width = !month.incomplete && maxNet > 0 ? Math.max(4, Math.round((month.netAud / maxNet) * 100)) : 0;
+      const money = month.incomplete
+        ? 'n/a'
+        : '<span>' + esc(formatPortfolioMoney(month.grossAud, 'AUD')) + ' gross</span>' +
+          '<span class="money-sub">' + esc(formatPortfolioMoney(month.netAud, 'AUD')) + ' net</span>';
+      const status = calendarStatusLabel(month);
+      const tagClass = month.announced ? 'cal-tag announced' : 'cal-tag';
+      return (
+        '<div class="cal-row">' +
+        '<div class="cal-month">' + esc(formatMonthLabel(month.month)) + '</div>' +
+        '<div class="cal-track"><div class="cal-bar" style="width:' + width + '%"></div></div>' +
+        '<div class="cal-money">' + (month.incomplete ? esc(money) : money) + '</div>' +
+        '<div class="' + tagClass + '">' + esc(status) + '</div>' +
+        '</div>'
+      );
+    }).join('');
+    const gap = calendar.incomplete
+      ? '<p class="my-portfolio-note">A month is n/a when one of its holdings has no AUD rate.</p>'
+      : '';
+    calendarHTML = gap + '<div class="cal-list">' + bars + '</div>';
+  }
+
+  body.innerHTML =
+    '<div class="summary-cards my-portfolio-cards">' +
+    cards.map(card =>
+      '<div class="summary-card' + (card.accent ? ' summary-card-accent' : '') + '">' +
+      '<div class="summary-card-label">' + esc(card.label) + '</div>' +
+      '<div class="summary-card-value">' + esc(card.value) + '</div></div>'
+    ).join('') +
+    '</div>' +
+    '<p class="my-portfolio-note">' + esc(note) + '</p>' +
+    '<div class="table-wrap"><table class="data-table holdings-table"><thead><tr>' +
+    '<th>Ticker</th><th>Company</th><th>Shares</th><th>Schedule</th><th>Price</th>' +
+    '<th>Market value</th><th>Annual gross</th><th>Annual net</th><th>Yield</th><th></th>' +
+    '</tr></thead><tbody>' + tableRows + '</tbody></table></div>' +
+    '<h3 class="section-title">Dividend calendar</h3>' +
+    '<p class="my-portfolio-note">Next 12 months, from the recent payment cycle. Announced means Yahoo published that next date. Later dates repeat the cycle. Amounts are gross and net in AUD.</p>' +
+    calendarHTML;
+}
+
+
 // ===== Tooltip =====
 
 const globalTooltip = document.createElement('div');
@@ -2684,6 +3082,7 @@ document.addEventListener('keydown', e => {
   if (e.key === 'Escape') {
     closeAddPurchaseModal();
     closeSellModal();
+    closeHoldingModal();
   }
 });
 

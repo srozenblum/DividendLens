@@ -1708,6 +1708,102 @@ tr:hover .note-edit-icon { opacity: 1; }
 }
 .analyze-note-edit:hover { color: var(--text-secondary); }
 
+/* ===== My Portfolio ===== */
+.my-portfolio-note {
+  color: var(--text-muted);
+  font-size: 12px;
+  line-height: 1.45;
+  margin: 0 0 14px;
+}
+.holding-form {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 10px;
+  align-items: flex-end;
+  margin-bottom: 10px;
+}
+.holding-form .form-group { margin: 0; flex: 0 0 auto; }
+.holding-form .form-input { width: 180px; }
+.my-portfolio-cards { grid-template-columns: repeat(4, 1fr); }
+.money-stack { line-height: 1.35; }
+.money-sub {
+  display: block;
+  color: var(--text-muted);
+  font-size: 12px;
+  font-weight: 500;
+}
+.hold-est {
+  display: block;
+  color: var(--text-muted);
+  font-size: 11px;
+  font-weight: 500;
+}
+.table-btn-hold {
+  background: var(--green-dim);
+  color: var(--green);
+  border: none;
+  border-radius: 6px;
+  padding: 4px 10px;
+  font-size: 11px;
+  font-weight: 600;
+  font-family: inherit;
+  cursor: pointer;
+}
+.table-btn-hold.danger { color: var(--red); background: var(--red-dim); }
+.cal-list { display: flex; flex-direction: column; gap: 8px; }
+.my-portfolio-status {
+  margin: 0 0 14px;
+  font-size: 12px;
+  line-height: 1.4;
+  color: var(--text-secondary);
+}
+.my-portfolio-status:empty { display: none; }
+.my-portfolio-status.is-error { color: var(--red); }
+.nowrap { white-space: nowrap; }
+.holdings-table th,
+.holdings-table td { padding: 10px 8px; }
+.holdings-table .table-actions { flex-wrap: nowrap; }
+.cal-row {
+  display: grid;
+  grid-template-columns: 88px minmax(80px, 1fr) 160px 168px;
+  gap: 10px;
+  align-items: center;
+}
+.cal-month { font-size: 13px; font-weight: 600; }
+.cal-track {
+  background: var(--surface-2);
+  border-radius: 999px;
+  height: 10px;
+  overflow: hidden;
+}
+.cal-bar {
+  height: 100%;
+  background: var(--accent-green);
+  border-radius: 999px;
+  min-width: 0;
+}
+.cal-money {
+  font-size: 13px;
+  font-variant-numeric: tabular-nums;
+  white-space: nowrap;
+  line-height: 1.35;
+}
+.cal-tag {
+  font-size: 11px;
+  font-weight: 600;
+  color: var(--text-muted);
+  text-align: right;
+}
+.cal-tag.announced { color: var(--accent-green); }
+@media (max-width: 1100px) {
+  .nav-tab { padding: 0 8px; font-size: 13px; }
+}
+@media (max-width: 768px) {
+  .my-portfolio-cards { grid-template-columns: repeat(2, 1fr); }
+  .cal-row { grid-template-columns: 72px 1fr; }
+  .cal-money, .cal-tag { grid-column: 2; text-align: left; }
+}
+
 /* ===== Portfolio Search ===== */
 .portfolio-search-wrap {
   position: relative;

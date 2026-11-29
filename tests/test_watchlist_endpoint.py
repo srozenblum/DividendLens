@@ -43,6 +43,9 @@ WATCHLIST_KEYS = {
     "scores",
     "dividendTrend",
 }
+# The light row also carries the per-share dividend plan. The full analysis
+# does not, so this stays off ANALYZE_KEYS.
+LIGHT_KEYS = WATCHLIST_KEYS | {"dividendPlan"}
 SCORE_INPUT_KEYS = {
     "sector",
     "industry",
@@ -176,7 +179,12 @@ def test_watchlist_shape_matches_scoring_and_skips_the_chart():
     _install(recorder, INFO)
     try:
         row = asyncio.run(main.watchlist_ticker("vz", min_yield=4, max_per=15))
-        assert set(row) == WATCHLIST_KEYS
+        assert set(row) == LIGHT_KEYS
+        assert row["dividendPlan"]["currency"] == "USD"
+        assert row["dividendPlan"]["currentPrice"] == 40.0
+        assert row["dividendPlan"]["forwardAnnualPerShare"] == 2.4
+        assert row["dividendPlan"]["audPerUnit"] == 40.0
+        assert isinstance(row["dividendPlan"]["payments"], list)
         assert "priceHistory" not in row
         assert "dividendInfo" not in row
         assert row["ticker"] == "VZ"
@@ -367,7 +375,7 @@ def test_batch_streams_each_symbol_and_reports_a_miss():
         by_symbol = {row["symbol"]: row for row in rows}
         assert set(by_symbol) == {"vz", "NOPE"}
         assert by_symbol["vz"]["ok"] is True
-        assert set(by_symbol["vz"]["data"]) == WATCHLIST_KEYS
+        assert set(by_symbol["vz"]["data"]) == LIGHT_KEYS
         assert by_symbol["vz"]["data"]["ticker"] == "VZ"
         assert by_symbol["vz"]["data"]["metrics"]["dividendYield"] == 6.0
         assert set(by_symbol["vz"]["data"]["scoringInputs"]) == SCORE_INPUT_KEYS
