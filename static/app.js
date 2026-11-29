@@ -4,6 +4,7 @@
 
 let chartInstance        = null;
 let portfolioChartInst   = null;
+let priceChartHistory    = null;
 let currentTicker        = null;
 let currentName          = null;
 let currentSector        = null;
@@ -98,17 +99,17 @@ const TREND_CFG = {
 };
 
 const WL_TREND_CFG = {
-  growing:           { icon: '↑', label: 'Growing',  color: '#22c55e' },
-  stable:            { icon: '→', label: 'Stable',   color: '#6b7280' },
-  declining:         { icon: '↓', label: 'Declining', color: '#ef4444' },
-  insufficient_data: { icon: '?', label: 'Limited',  color: '#6b7280' },
+  growing:           { icon: '↑', label: 'Growing',  color: 'var(--trend-growing)' },
+  stable:            { icon: '→', label: 'Stable',   color: 'var(--trend-stable)' },
+  declining:         { icon: '↓', label: 'Declining', color: 'var(--trend-declining)' },
+  insufficient_data: { icon: '?', label: 'Limited',  color: 'var(--trend-limited)' },
 };
 
 const DIVIDEND_MINI_TREND = {
-  growing:           { text: '↑ Growing',        color: '#22c55e' },
-  stable:            { text: '→ Stable',          color: '#6b7280' },
-  declining:         { text: '↓ Declining',       color: '#ef4444' },
-  insufficient_data: { text: '? Limited history', color: '#6b7280' },
+  growing:           { text: '↑ Growing',        color: 'var(--trend-growing)' },
+  stable:            { text: '→ Stable',          color: 'var(--trend-stable)' },
+  declining:         { text: '↓ Declining',       color: 'var(--trend-declining)' },
+  insufficient_data: { text: '? Limited history', color: 'var(--trend-limited)' },
 };
 
 const REC_BADGE_CFG = {
@@ -240,11 +241,24 @@ function closeSettings() {
   document.getElementById('settings-btn')?.classList.remove('active');
 }
 
+function cssColor(name) {
+  return getComputedStyle(document.body).getPropertyValue(name).trim();
+}
+
 function applyTheme(theme, save = true) {
   document.body.classList.toggle('light-theme', theme === 'light');
   document.getElementById('theme-dark-btn')?.classList.toggle('active', theme === 'dark');
   document.getElementById('theme-light-btn')?.classList.toggle('active', theme === 'light');
   if (save) localStorage.setItem('dlTheme', theme);
+  refreshThemedCharts();
+}
+
+function refreshThemedCharts() {
+  if (chartInstance && priceChartHistory && priceChartHistory.length) {
+    renderChart(priceChartHistory);
+  }
+  if (portfolioChartInst) renderPortfolioSectorChart(getPortfolio());
+  if (divTabChartInst && _dividendsTabCache) _renderDividendsTabContent();
 }
 
 function setTheme(theme) {
@@ -1681,19 +1695,20 @@ function renderResults(data) {
 // ===== Chart =====
 
 function renderChart(history) {
+  priceChartHistory = history;
   if (chartInstance) { chartInstance.destroy(); chartInstance = null; }
   const canvas = document.getElementById('price-chart');
   if (!canvas || !history.length) return;
 
   const ctx  = canvas.getContext('2d');
   const grad = ctx.createLinearGradient(0, 0, 0, 210);
-  grad.addColorStop(0, 'rgba(34,197,94,0.22)');
-  grad.addColorStop(1, 'rgba(34,197,94,0)');
+  grad.addColorStop(0, cssColor('--chart-fill-top'));
+  grad.addColorStop(1, cssColor('--chart-fill-bottom'));
 
-  const isLight    = document.body.classList.contains('light-theme');
-  const labelColor = isLight ? '#0f172a' : '#475569';
-  const gridColor  = isLight ? '#e2e8f0' : 'rgba(255,255,255,0.04)';
-  const borderColor = isLight ? '#e2e8f0' : 'rgba(255,255,255,0.06)';
+  const labelColor = cssColor('--chart-price-label');
+  const gridColor  = cssColor('--chart-price-grid');
+  const borderColor = cssColor('--chart-price-axis');
+  const series = cssColor('--chart-series');
 
   chartInstance = new Chart(ctx, {
     type: 'line',
@@ -1701,15 +1716,15 @@ function renderChart(history) {
       labels: history.map(p => p.date),
       datasets: [{
         data: history.map(p => p.close),
-        borderColor: '#22c55e',
+        borderColor: series,
         borderWidth: 1.8,
         backgroundColor: grad,
         fill: true,
         tension: 0.3,
         pointRadius: 0,
         pointHoverRadius: 4,
-        pointHoverBackgroundColor: '#22c55e',
-        pointHoverBorderColor: '#0f1117',
+        pointHoverBackgroundColor: series,
+        pointHoverBorderColor: cssColor('--chart-point-border'),
         pointHoverBorderWidth: 2,
       }],
     },
@@ -1720,11 +1735,11 @@ function renderChart(history) {
       plugins: {
         legend: { display: false },
         tooltip: {
-          backgroundColor: '#1a1d27',
-          borderColor: 'rgba(255,255,255,0.1)',
+          backgroundColor: cssColor('--chart-tooltip-bg'),
+          borderColor: cssColor('--chart-tooltip-border'),
           borderWidth: 1,
-          titleColor: '#64748b',
-          bodyColor: '#e2e8f0',
+          titleColor: cssColor('--chart-tooltip-title'),
+          bodyColor: cssColor('--chart-tooltip-body'),
           titleFont: { size: 11 },
           bodyFont: { size: 13, weight: '600' },
           padding: 10,
@@ -1733,7 +1748,7 @@ function renderChart(history) {
       },
       scales: {
         x: {
-          grid:   { color: isLight ? '#f1f5f9' : 'rgba(255,255,255,0.04)' },
+          grid:   { color: gridColor },
           border: { color: borderColor },
           ticks:  { color: labelColor, font: { size: 11 }, maxTicksLimit: 7 },
         },
@@ -2027,15 +2042,14 @@ function renderPortfolioSectorChart(portfolio) {
 
   if (portfolioChartInst) { portfolioChartInst.destroy(); portfolioChartInst = null; }
 
-  const isLight    = document.body.classList.contains('light-theme');
-  const labelColor = isLight ? '#0f172a' : '#9ca3af';
-  const gridColor  = isLight ? '#e2e8f0' : '#1f2937';
+  const labelColor = cssColor('--chart-sector-label');
+  const gridColor  = cssColor('--chart-sector-grid');
 
   portfolioChartInst = new Chart(canvas, {
     type: 'bar',
     data: {
       labels,
-      datasets: [{ data: values, backgroundColor: '#22c55e', borderRadius: 4 }],
+      datasets: [{ data: values, backgroundColor: cssColor('--chart-series'), borderRadius: 4 }],
     },
     options: {
       indexAxis: 'y',
@@ -2048,7 +2062,7 @@ function renderPortfolioSectorChart(portfolio) {
       scales: {
         x: {
           max: 100,
-          grid:  { color: isLight ? '#f1f5f9' : '#1f2937' },
+          grid:  { color: gridColor },
           ticks: { color: labelColor, callback: v => v + '%' },
         },
         y: {
@@ -2567,9 +2581,8 @@ function _renderDivAnnualChart(allPayments, fxRates) {
 
   if (divTabChartInst) { divTabChartInst.destroy(); divTabChartInst = null; }
 
-  const isLight    = document.body.classList.contains('light-theme');
-  const labelColor = isLight ? '#374151' : '#9ca3af';
-  const gridColor  = isLight ? '#e2e8f0' : '#1f2937';
+  const labelColor = cssColor('--chart-div-label');
+  const gridColor  = cssColor('--chart-div-grid');
 
   const barLabelPlugin = {
     id: 'divBarLabels',
@@ -2592,7 +2605,7 @@ function _renderDivAnnualChart(allPayments, fxRates) {
     type: 'bar',
     data: {
       labels:   years,
-      datasets: [{ data: values, backgroundColor: '#22c55e', borderRadius: 4 }],
+      datasets: [{ data: values, backgroundColor: cssColor('--chart-series'), borderRadius: 4 }],
     },
     options: {
       responsive:          true,
