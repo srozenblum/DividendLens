@@ -326,6 +326,16 @@ def cached_financials(symbol, fresh=False):
     return cached_load(key, AVERAGE_TTL_SECONDS, load, fresh=fresh)
 
 
+def cached_balance_sheet(symbol, fresh=False):
+    """Annual balance sheet. Share count lives here when the income statement has no EPS line."""
+    key = ("bs", _symbol_key(symbol))
+
+    def load():
+        return yf.Ticker(symbol).balance_sheet
+
+    return cached_load(key, AVERAGE_TTL_SECONDS, load, fresh=fresh)
+
+
 def cached_price_history(symbol, fresh=False):
     """One year of weekly closes, in the shape the price chart already expects."""
     key = ("hist", _symbol_key(symbol))

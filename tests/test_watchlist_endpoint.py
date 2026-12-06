@@ -273,7 +273,9 @@ def test_watchlist_shape_matches_scoring_and_skips_the_chart():
         assert "dividends" in called
         assert "cashflow" in called
         assert "calendar" not in called
-        assert "balance_sheet" not in called
+        # The balance sheet is read for the share count when the income
+        # statement has no EPS line. It is not a debt-only fetch.
+        assert "balance_sheet" in called
         assert "financials" in called
         assert "history:10y:1mo" in called
         assert "history:1y:1wk" not in called

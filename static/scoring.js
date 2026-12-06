@@ -361,6 +361,7 @@ function valuationReason(yieldState, peState, epsStatus, peShort) {
   if (yieldState === 'near' && peState === 'near' && peShort) return 'Yield near its average and P/E not enough history';
   if (yieldState === 'near' && peState === 'near') return 'Yield and P/E are near their averages';
   if (yieldState === 'better' && peShort) return 'Yield above its average';
+  if (yieldState === 'worse' && peShort) return 'Yield below its average';
   if (yieldState === 'worse' && peState === 'near' && !peShort && epsStatus === 'ok') return 'Yield below its average';
   if (yieldState === 'near' && peState === 'worse' && epsStatus === 'negative') return 'Earnings are negative';
   if (yieldState === 'near' && peState === 'worse' && epsStatus === 'missing') return 'P/E is unavailable';
@@ -397,11 +398,11 @@ function scoreMetrics(input) {
   let peYearsUsed = src.peYearsUsed != null ? src.peYearsUsed : src.pe_years_used;
   const yieldSamples = src.yieldSamples != null ? src.yieldSamples : src.yield_samples;
   const pePoints = src.pePoints != null ? src.pePoints : src.pe_points;
-  if (yieldSamples != null) {
+  if (Array.isArray(yieldSamples)) {
     const averaged = averageYieldSamples(yieldSamples, asOf, settings.averageYears);
     yieldAverage = averaged.average;
   }
-  if (pePoints != null) {
+  if (Array.isArray(pePoints)) {
     const averaged = averagePePoints(pePoints, asOf, settings.averageYears);
     peAverage = averaged.average;
     peYearsUsed = averaged.yearsUsed;
@@ -411,7 +412,8 @@ function scoreMetrics(input) {
   const shownYield = displayedNumber(dividendYield, YIELD_DISPLAY_DECIMALS);
   const pays = shownYield != null && shownYield > 0;
 
-  const cutYears = src.dividendCutYears != null ? src.dividendCutYears : src.dividend_cut_years;
+  let cutYears = src.dividendCutYears != null ? src.dividendCutYears : src.dividend_cut_years;
+  if (cutYears != null && !Array.isArray(cutYears)) cutYears = [cutYears];
   let dividendCut = src.dividendCutRecent === true || src.dividendCut === true || src.dividend_cut === true;
   let dividendCutYear = src.dividendCutYear != null ? src.dividendCutYear : src.dividend_cut_year;
   if (cutYears != null) {
