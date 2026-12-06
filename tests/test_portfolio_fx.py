@@ -112,6 +112,39 @@ def test_a_failed_download_does_not_raise_or_stick():
         yahoo_cache.clear_market_cache()
 
 
+def test_another_base_reuses_the_aud_pairs_and_scales_pence():
+    yahoo_cache.clear_market_cache()
+    frame = _frame({
+        "USDAUD=X": [1.50],
+        "EURAUD=X": [1.60],
+        "GBPAUD=X": [2.00],
+    })
+    download = Download([frame, frame])
+    original = yahoo_cache.yf.download
+    yahoo_cache.yf.download = download
+    try:
+        result = main.rates_for(["USD", "GBp", "EUR", "CHF"], quote="EUR")
+        assert result["quote"] == "EUR"
+        assert abs(result["rates"]["USD"] - 1.50 / 1.60) < 1e-12
+        assert result["rates"]["EUR"] == 1.0
+        assert abs(result["rates"]["GBp"] - (2.00 / 100) / 1.60) < 1e-12
+        assert result["missing"] == ["CHF"]
+        assert download.calls == [["USDAUD=X", "GBPAUD=X", "CHFAUD=X", "EURAUD=X"]]
+
+        pounds = main.rates_for(["GBp"], quote="GBP")
+        assert pounds["rates"]["GBp"] == 0.01
+        assert pounds["missing"] == []
+        assert len(download.calls) == 1
+
+        payload = asyncio.run(main.fx_rates("USD", quote="eur"))
+        assert payload["quote"] == "EUR"
+        assert abs(payload["rates"]["USD"] - 1.50 / 1.60) < 1e-12
+        assert len(download.calls) == 1
+    finally:
+        yahoo_cache.yf.download = original
+        yahoo_cache.clear_market_cache()
+
+
 def test_fx_endpoint_returns_the_same_payload():
     yahoo_cache.clear_market_cache()
     download = Download([_frame({"EURAUD=X": [1.70]})])
@@ -137,5 +170,6 @@ if __name__ == "__main__":
     test_one_download_serves_every_missing_pair_and_then_the_cache()
     test_a_missing_pair_is_listed_and_not_cached()
     test_a_failed_download_does_not_raise_or_stick()
+    test_another_base_reuses_the_aud_pairs_and_scales_pence()
     test_fx_endpoint_returns_the_same_payload()
     print("All portfolio FX tests passed.")

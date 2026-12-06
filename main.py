@@ -2859,6 +2859,67 @@ def yield_on_value(annual_income, market_value):
     return (income / value) * 100.0
 
 
+BASE_CURRENCIES = ("EUR", "AUD", "USD", "GBP")
+
+
+def normalize_base_currency(quote):
+    """One of the currencies the app totals in. Anything else stays on AUD."""
+    code = str(quote or "").strip().upper()
+    if code in BASE_CURRENCIES:
+        return code
+    return "AUD"
+
+
+def rates_for(currencies, quote="AUD", fresh=False):
+    """`quote` per one unit of each currency, via the AUD pairs already cached.
+
+    EUR per dollar is the dollar's AUD pair divided by the euro's AUD pair.
+    The base currency itself is 1, and a pence quote of a pound base is 0.01.
+    A pair that Yahoo does not return is listed in `missing` and left out.
+    """
+    base = normalize_base_currency(quote)
+    codes = []
+    seen = set()
+    for raw in currencies or []:
+        code = str(raw or "").strip()
+        if not code or code in seen:
+            continue
+        seen.add(code)
+        codes.append(code)
+    if base == "AUD":
+        return aud_rates_for(codes, fresh=fresh)
+
+    foreign = []
+    for code in codes:
+        major, _scale = major_currency(code)
+        if major and major != base:
+            foreign.append(code)
+    asked = list(foreign)
+    if foreign and base not in asked:
+        asked.append(base)
+    try:
+        aud = aud_rates_for(asked, fresh=fresh) if asked else {"rates": {}}
+    except Exception:
+        aud = {"rates": {}}
+    aud_rates = aud.get("rates") if isinstance(aud, dict) else {}
+    if not isinstance(aud_rates, dict):
+        aud_rates = {}
+    base_aud = safe_float(aud_rates.get(base))
+    rates = {}
+    missing = []
+    for code in codes:
+        major, scale = major_currency(code)
+        if major == base and scale > 0:
+            rates[code] = 1.0 / scale
+            continue
+        src = safe_float(aud_rates.get(code))
+        if src is None or base_aud is None or base_aud <= 0 or src <= 0:
+            missing.append(code)
+        else:
+            rates[code] = src / base_aud
+    return {"quote": base, "rates": rates, "missing": missing}
+
+
 def aud_rates_for(currencies, fresh=False):
     """AUD rate for each quote currency. Missing pairs are listed, not invented.
 
@@ -3294,17 +3355,19 @@ def dividend_income_plan(info, divs, as_of=None, months=12):
 
 
 @app.get("/api/fx")
-async def fx_rates(currencies: str = "", fresh: bool = False):
-    """AUD per one unit of each quote currency. One cached download for the set.
+async def fx_rates(currencies: str = "", fresh: bool = False, quote: str = "AUD"):
+    """`quote` per one unit of each currency. One cached download for the set.
 
-    `currencies` is comma-separated, for example USD,EUR,GBp. A code with no
-    pair is listed in `missing` and omitted from `rates`. AUD is always 1.
+    `currencies` is comma-separated, for example USD,EUR,GBp. `quote` is the
+    base currency (EUR, AUD, USD or GBP). A code with no pair is listed in
+    `missing` and omitted from `rates`. The base currency itself is 1.
     """
     codes = [part.strip() for part in str(currencies or "").split(",") if part.strip()]
+    base = normalize_base_currency(quote)
     try:
-        return await asyncio.to_thread(aud_rates_for, codes, fresh)
+        return await asyncio.to_thread(rates_for, codes, base, fresh)
     except Exception:
-        return {"quote": "AUD", "rates": {}, "missing": codes}
+        return {"quote": base, "rates": {}, "missing": codes}
 
 
 app.mount("/", StaticFiles(directory="static", html=True), name="static")

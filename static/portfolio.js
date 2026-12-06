@@ -357,22 +357,91 @@ function yieldOnValue(income, marketValue) {
   return (earned / value) * 100;
 }
 
-function fxForCurrency(currency, fxRate) {
-  if (currency && String(currency).toUpperCase() === 'AUD') {
-    const supplied = Number(fxRate);
-    if (Number.isFinite(supplied) && supplied > 0) return supplied;
-    return 1;
+const MINOR_QUOTE_UNITS = {
+  GBp: ['GBP', 100],
+  GBX: ['GBP', 100],
+  ZAc: ['ZAR', 100],
+  ZAC: ['ZAR', 100],
+};
+
+function majorCurrency(currency) {
+  const code = String(currency || '').trim();
+  if (!code) return { major: '', scale: 1 };
+  const minor = MINOR_QUOTE_UNITS[code];
+  if (minor) return { major: minor[0], scale: minor[1] };
+  return { major: code.toUpperCase(), scale: 1 };
+}
+
+// `base` defaults to AUD so existing portfolio totals stay on the AUD pairs.
+// The same major unit needs no pair: GBP to GBP is 1, and GBp to GBP is 0.01.
+function fxForCurrency(currency, fxRate, base) {
+  const quote = majorCurrency(base || 'AUD');
+  const src = majorCurrency(currency);
+  if (src.major && quote.major && src.major === quote.major && src.scale > 0 && quote.scale > 0) {
+    return quote.scale / src.scale;
   }
   const rate = Number(fxRate);
   if (!Number.isFinite(rate) || rate <= 0) return null;
   return rate;
 }
 
-function holdingIncome(plan, shares, fxRate, taxRate) {
+function rateForCost(row, currentRate, base, fallbackCurrency) {
+  const quote = String(base || 'EUR').toUpperCase();
+  const storedBase = row && row.fxBase ? String(row.fxBase).toUpperCase() : '';
+  const stored = Number(row && row.fxRate);
+  if (storedBase === quote && Number.isFinite(stored) && stored > 0) return stored;
+  const code = (row && row.currency) || fallbackCurrency || '';
+  const same = fxForCurrency(code, null, quote);
+  if (same != null && majorCurrency(code).major === majorCurrency(quote).major) return same;
+  const current = Number(currentRate);
+  if (Number.isFinite(current) && current > 0) return current;
+  return null;
+}
+
+function costInBase(row, currentRate, base, fallbackCurrency) {
+  const amount = buyCost(row);
+  const rate = rateForCost(row, currentRate, base, fallbackCurrency);
+  if (amount == null || rate == null) return null;
+  return amount * rate;
+}
+
+function positionCostInBase(transactions, rates, base, fallbackCurrency) {
+  const rows = transactions || [];
+  const buys = rows.filter(row => !isSale(row));
+  const table = rates || {};
+  let cost = 0;
+  let pricedShares = 0;
+  let complete = buys.length > 0;
+  for (const buy of buys) {
+    const shares = Number(buy.shares);
+    const code = (buy && buy.currency) || fallbackCurrency || '';
+    const current = code && table[code] != null ? table[code] : table._default;
+    const amount = costInBase(buy, current, base, fallbackCurrency);
+    if (amount == null || !Number.isFinite(shares) || shares <= 0) {
+      complete = false;
+      continue;
+    }
+    cost += amount;
+    pricedShares += shares;
+  }
+  const remaining = netShares(rows);
+  if (!complete || !(pricedShares > 0)) {
+    return { costKnown: false, remainingCost: null, avgPrice: null, remainingShares: remaining };
+  }
+  const avg = cost / pricedShares;
+  return {
+    costKnown: true,
+    remainingCost: isOpenShareCount(remaining) ? avg * remaining : 0,
+    avgPrice: avg,
+    remainingShares: remaining,
+  };
+}
+
+function holdingIncome(plan, shares, fxRate, taxRate, base) {
   const currency = plan && plan.currency ? plan.currency : null;
   const gross = scaleByShares(plan && plan.annualDividendPerShare, shares);
   const net = gross == null ? null : netOfWithholdingFn(gross, taxRate);
-  const rate = fxForCurrency(currency, fxRate);
+  const rate = fxForCurrency(currency, fxRate, base);
   const price = plan ? Number(plan.price) : NaN;
   const qty = typeof shares === 'number' && Number.isFinite(shares) ? shares : parseShares(shares);
   const value = Number.isFinite(price) && price > 0 && qty != null ? price * qty : null;
@@ -429,13 +498,14 @@ function sharesForCalendarPayment(row, payment, today) {
   return sharesHeldBeforeExDate(row.transactions, ex);
 }
 
-function portfolioSnapshot(holdings, quotes, fxRates, taxRate, today) {
+function portfolioSnapshot(holdings, quotes, fxRates, taxRate, today, base) {
+  const quote = base || 'AUD';
   const rates = fxRates || {};
   const asOf = localISODate(today);
   const rows = (holdings || []).map(holding => {
     const quote = quotes && quotes[holding.symbol] ? quotes[holding.symbol] : null;
     const plan = quote && quote.incomePlan ? quote.incomePlan : null;
-    const income = holdingIncome(plan, holding.shares, plan ? rates[plan.currency] : null, taxRate);
+    const income = holdingIncome(plan, holding.shares, plan ? rates[plan.currency] : null, taxRate, quote);
     const name = (holding.name || (quote && quote.companyName) || '').trim();
     return {
       symbol: holding.symbol,
@@ -477,7 +547,7 @@ function portfolioSnapshot(holdings, quotes, fxRates, taxRate, today) {
         if (!(Number(qty) > SHARE_DUST)) continue;
         const gross = scaleByShares(payment.amountPerShare, qty);
         const net = gross == null ? null : netOfWithholdingFn(gross, taxRate);
-        const rate = fxForCurrency(row.currency, rates[row.currency]);
+        const rate = fxForCurrency(row.currency, rates[row.currency], quote);
         payments.push({
           symbol: row.symbol,
           status: payment.status === 'announced' ? 'announced' : 'projected',
@@ -503,7 +573,7 @@ function portfolioSnapshot(holdings, quotes, fxRates, taxRate, today) {
     };
   });
 
-  return { rows, totals, calendar, taxRate: netOfWithholdingFn(100, taxRate) == null ? null : taxRate };
+  return { rows, totals, calendar, base: quote, taxRate: netOfWithholdingFn(100, taxRate) == null ? null : taxRate };
 }
 
 function nextMonths(fromDate, count) {
@@ -558,22 +628,27 @@ function escapeHtml(value) {
     .replace(/"/g, '&quot;').replace(/'/g, '&#39;');
 }
 
-function moneyLines(native, nativeCurrency, aud) {
+function moneyLines(native, nativeCurrency, converted, base) {
+  const quote = base || 'AUD';
   const nativeText = formatAmount(native, nativeCurrency);
-  if (nativeCurrency === 'AUD') {
+  const src = majorCurrency(nativeCurrency);
+  const dst = majorCurrency(quote);
+  const sameUnit = src.major && src.major === dst.major && src.scale === 1 && dst.scale === 1;
+  if (sameUnit || native == null || converted == null) {
     return `<div class="money-aud">${escapeHtml(nativeText)}</div>`;
   }
   return `<div class="money-native">${escapeHtml(nativeText)}</div>` +
-    `<div class="money-aud">${escapeHtml(formatAmount(aud, 'AUD'))}</div>`;
+    `<div class="money-aud">${escapeHtml(formatAmount(converted, quote))}</div>`;
 }
 
 function holdingsSummaryHTML(model) {
   const totals = model.totals || {};
   if (!totals.holdingCount) return '';
+  const base = model.base || 'AUD';
   const cards = [
-    ['Market value', formatAmount(totals.valueAud, 'AUD')],
-    ['Gross income / year', formatAmount(totals.grossAud, 'AUD')],
-    ['Net income / year', formatAmount(totals.netAud, 'AUD')],
+    ['Market value', formatAmount(totals.valueAud, base)],
+    ['Gross income / year', formatAmount(totals.grossAud, base)],
+    ['Net income / year', formatAmount(totals.netAud, base)],
     ['Yield on value', formatYield(totals.yieldPct)],
   ];
   return cards.map(([label, value], index) => (
@@ -599,9 +674,9 @@ function holdingsTableHTML(model) {
       (cadence ? `<div class="holding-cadence">${escapeHtml(cadence)}</div>` : '') +
       `</td>` +
       `<td class="num">${escapeHtml(formatShares(row.shares))}</td>` +
-      `<td class="num">${moneyLines(row.value, row.currency, row.valueAud)}</td>` +
-      `<td class="num">${moneyLines(row.gross, row.currency, row.grossAud)}</td>` +
-      `<td class="num">${moneyLines(row.net, row.currency, row.netAud)}</td>` +
+      `<td class="num">${moneyLines(row.value, row.currency, row.valueAud, model.base)}</td>` +
+      `<td class="num">${moneyLines(row.gross, row.currency, row.grossAud, model.base)}</td>` +
+      `<td class="num">${moneyLines(row.net, row.currency, row.netAud, model.base)}</td>` +
       `<td class="num">${escapeHtml(formatYield(row.yieldPct))}</td>` +
       `</tr>`
     );
@@ -618,13 +693,14 @@ function holdingsTableHTML(model) {
 function calendarHTML(model) {
   const calendar = model.calendar || [];
   if (!model.totals || !model.totals.holdingCount) return '';
+  const base = model.base || 'AUD';
   const cards = calendar.map(month => {
     let headline = '—';
     if (month.payments.length) {
       headline = month.incomplete
         ? 'n/a'
-        : escapeHtml(formatAmount(month.grossAud, 'AUD')) +
-          ' <span class="cal-net">net ' + escapeHtml(formatAmount(month.netAud, 'AUD')) + '</span>';
+        : escapeHtml(formatAmount(month.grossAud, base)) +
+          ' <span class="cal-net">net ' + escapeHtml(formatAmount(month.netAud, base)) + '</span>';
     }
     const lines = month.payments.map(payment => {
       const badge = payment.status === 'announced' ? 'Announced' : 'Projected';
@@ -635,7 +711,7 @@ function calendarHTML(model) {
         `<span class="wl-ticker">${escapeHtml(payment.symbol)}</span>` +
         `<span class="cal-badge cal-badge-${payment.status}">${badge}</span>` +
         `</div>` +
-        `<div class="cal-pay-money">${moneyLines(payment.gross, payment.currency, payment.grossAud)}</div>` +
+        `<div class="cal-pay-money">${moneyLines(payment.gross, payment.currency, payment.grossAud, base)}</div>` +
         (when ? `<div class="cal-pay-when">${escapeHtml(when)}</div>` : '') +
         `</div>`
       );
@@ -683,6 +759,10 @@ if (typeof module !== 'undefined' && module.exports) {
     frequencyLabel,
     formatAmount,
     formatYield,
+    majorCurrency,
+    fxForCurrency,
+    costInBase,
+    positionCostInBase,
     holdingsSummaryHTML,
     holdingsTableHTML,
     calendarHTML,
