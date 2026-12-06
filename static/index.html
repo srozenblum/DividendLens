@@ -32,7 +32,7 @@
       </div>
       <nav class="nav-tabs" aria-label="Main navigation">
         <button class="nav-tab active" data-view="analyze" onclick="switchView('analyze')">🔍 Analyze</button>
-        <button class="nav-tab" data-view="watchlist" onclick="switchView('watchlist')">👁 Watchlist<span id="wl-badge" class="tab-count"></span></button>
+        <button class="nav-tab" data-view="watchlist" onclick="switchView('watchlist')">👁 Watchlist</button>
         <button class="nav-tab" data-view="portfolio" onclick="switchView('portfolio')">📊 Portfolio</button>
         <button class="nav-tab" data-view="dividends" onclick="switchView('dividends')">💰 Dividends</button>
       </nav>
@@ -197,16 +197,6 @@
         <input type="text" id="wl-filter-text" class="filter-input" placeholder="Filter by name or ticker…" oninput="renderWatchlistTable()">
         <select id="wl-filter-sector" class="filter-select" onchange="renderWatchlistTable()">
           <option value="">All Sectors</option>
-        </select>
-        <select id="wl-filter-rec" class="filter-select" onchange="renderWatchlistTable()">
-          <option value="">All</option>
-          <option value="strong_buy">Strong Buy</option>
-          <option value="buy">Buy</option>
-          <option value="neutral">Neutral</option>
-          <option value="avoid_overvalued">Overvalued</option>
-          <option value="fails_filter">Fails filter</option>
-          <option value="avoid_no_dividends">No dividends</option>
-          <option value="insufficient_data">No Data</option>
         </select>
       </div>
       <div id="watchlist-table-container"></div>

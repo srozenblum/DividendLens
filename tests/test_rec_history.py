@@ -168,6 +168,72 @@ const phrase = hist.formatRecommendationChange(
   "2026-11-29",
 );
 
+const peLine = hist.labelChangeLine({
+  date: "2026-12-06",
+  from: "neutral",
+  to: "buy",
+  previousMetrics: {
+    forwardYield: 4.28, per: 18, yieldFloor: 4, dividendCut: false,
+    peState: "near", yieldState: "near",
+  },
+  metrics: {
+    forwardYield: 4.28, per: 17.4, yieldFloor: 4, dividendCut: false,
+    peState: "better", yieldState: "near",
+  },
+}, "2026-12-06");
+
+const floorLine = hist.labelChangeLine({
+  date: "2026-12-03",
+  from: "buy",
+  to: "neutral",
+  previousMetrics: {
+    forwardYield: 4.2, per: 17.4, yieldFloor: 4, dividendCut: false,
+    peState: "near", yieldState: "near",
+  },
+  metrics: {
+    forwardYield: 3.8, per: 17.4, yieldFloor: 4, dividendCut: false,
+    peState: "near", yieldState: "worse",
+  },
+}, "2026-12-06");
+
+const criteriaLine = hist.labelChangeLine({
+  date: "2026-12-06",
+  from: "buy",
+  to: "neutral",
+  previousMetrics: {
+    forwardYield: 4.28, per: 17.4, dividendCut: false, yieldFloor: 4,
+    averageYears: 5, yieldState: "near", peState: "near",
+  },
+  metrics: {
+    forwardYield: 4.28, per: 17.4, dividendCut: false, yieldFloor: 4,
+    averageYears: 10, yieldState: "near", peState: "near",
+  },
+}, "2026-12-06");
+
+const oldLine = hist.labelChangeLine({
+  date: "2026-12-06",
+  from: "neutral",
+  to: "buy",
+  metrics: { forwardYield: 4.28, per: 17.4 },
+}, "2026-12-06");
+
+const cutLine = hist.labelChangeLine({
+  date: "2026-12-06",
+  from: "buy",
+  to: "fails_filter",
+  previousMetrics: { forwardYield: 5, per: 12, yieldFloor: 4, dividendCut: false },
+  metrics: { forwardYield: 5, per: 12, yieldFloor: 4, dividendCut: true },
+}, "2026-12-06");
+
+const storedStates = hist.recommendationKeyMetrics({
+  forwardYield: 4.28, per: 17.4, yieldState: "better", peState: "worse",
+  yieldShort: false, peShort: true, averageYears: 10,
+});
+
+const countsFn = body("recommendationCountsHTML(items)");
+const changeFn = body("recommendationChangeHTML(symbol)");
+const detailsFn = body("watchlistDetailsHTML(item, scored)");
+
 const thresholds = body("onThresholdsChanged()");
 const refresh = body("applyWatchlistRefresh(symbol, data)");
 const table = body("renderWatchlistTable()");
@@ -199,6 +265,24 @@ process.stdout.write(JSON.stringify({
   dirtyKey: Object.keys(dirty.history),
   dirtyMetrics: ((dirty.history["CS.PA"] || [])[0] || {}).metrics || null,
   phrase,
+  peLine,
+  floorLine,
+  criteriaLine,
+  oldLine,
+  cutLine,
+  storedYieldState: storedStates.yieldState || null,
+  storedPeState: storedStates.peState || null,
+  storedPeShort: storedStates.peShort === true,
+  storedYears: storedStates.averageYears,
+  countsFilter: countsFn.includes("setWatchlistRecFilter"),
+  countsSkipZero: countsFn.includes("if (!counts[key]) continue"),
+  changeUsesLine: changeFn.includes("labelChangeLine"),
+  changeDropsPopup: !changeFn.includes("rec-history-pop"),
+  detailsHasCagr: detailsFn.includes("5y CAGR"),
+  detailsHasMedian: detailsFn.includes("P/E vs ") && detailsFn.includes("y median"),
+  detailsHasTrailing: detailsFn.includes("Trailing 12M yield"),
+  tableHasSummary: table.includes("recommendationCountsHTML"),
+  tableHasDetailRow: table.includes("wl-detail-row"),
   latestOutOfOrder: latest && latest.date,
   today: hist.historyAgeText("2026-11-29", "2026-11-29"),
   yesterday: hist.historyAgeText("2026-11-28", "2026-11-29"),
@@ -278,6 +362,24 @@ def test_history_rules():
     assert "extra" not in metrics
 
     assert result["phrase"] == "Buy -> Strong Buy, 3 days ago"
+    assert result["peLine"] == "From Neutral today: P/E now below its median"
+    assert result["floorLine"] == "From Buy on 3 Dec: yield fell below 4%"
+    assert result["criteriaLine"] == "From Buy today: criteria changed"
+    assert result["oldLine"] == "From Neutral today"
+    assert result["cutLine"] == "From Buy today: it cut its dividend"
+    assert result["storedYieldState"] == "better"
+    assert result["storedPeState"] == "worse"
+    assert result["storedPeShort"] is True
+    assert result["storedYears"] == 10
+    assert result["countsFilter"] is True
+    assert result["countsSkipZero"] is True
+    assert result["changeUsesLine"] is True
+    assert result["changeDropsPopup"] is True
+    assert result["detailsHasCagr"] is True
+    assert result["detailsHasMedian"] is True
+    assert result["detailsHasTrailing"] is True
+    assert result["tableHasSummary"] is True
+    assert result["tableHasDetailRow"] is True
     assert result["latestOutOfOrder"] == "2026-11-26"
     assert result["today"] == "today"
     assert result["yesterday"] == "1 day ago"

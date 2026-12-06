@@ -411,9 +411,8 @@ function goHome() {
 // ===== Badge =====
 
 function updateWlBadge() {
-  const count = getWatchlist().length;
   const badge = document.getElementById('wl-badge');
-  if (badge) badge.textContent = count > 0 ? String(count) : '';
+  if (badge) badge.textContent = '';
 }
 
 // ===== Sector mapping =====
@@ -688,6 +687,7 @@ function renderWatchlist() {
 // ===== Watchlist Table =====
 
 let wlSort = { col: null, dir: 1 };
+let wlRecFilter = '';
 
 function populateWlSectorFilter() {
   const select = document.getElementById('wl-filter-sector');
@@ -713,7 +713,7 @@ function renderWatchlistTable() {
 
   const textFilter   = (document.getElementById('wl-filter-text')?.value || '').toLowerCase();
   const sectorFilter = document.getElementById('wl-filter-sector')?.value || '';
-  const recFilter    = document.getElementById('wl-filter-rec')?.value || '';
+  const recFilter    = wlRecFilter;
 
   const matched = wl.filter(item => {
     if (textFilter && !item.symbol.toLowerCase().includes(textFilter) && !(item.name || '').toLowerCase().includes(textFilter)) return false;
@@ -770,13 +770,14 @@ function renderWatchlistTable() {
       `<td class="td-company">${esc(item.name || '')}</td>` +
       `<td class="td-sector">${esc(sector)}</td>` +
       `<td data-note-sym="${esc(item.symbol)}">${notePreviewHTML(item.notes || '', item.symbol)}</td>` +
-      `<td class="details-cell">${watchlistDetailsHTML(item)}</td>` +
+      `<td class="details-cell"><button type="button" class="wl-detail-toggle" aria-expanded="false" onclick="event.stopPropagation();toggleWatchDetails(this)">See details</button></td>` +
       `<td><div class="table-actions">` +
       `<button class="table-btn-analyze" onclick="event.stopPropagation();analyzeStock('${esc(item.symbol)}')">Analyze</button>` +
       `<button class="table-btn-hold" title="Record a purchase in your portfolio" onclick="event.stopPropagation();openPurchaseFromList('${esc(item.symbol)}')">Hold</button>` +
       `<button class="table-btn-remove" title="Remove" onclick="event.stopPropagation();removeFromWatchlist('${esc(item.symbol)}')">×</button>` +
       `</div></td>` +
-      `</tr>`
+      `</tr>` +
+      `<tr class="wl-detail-row hidden"><td colspan="9">${watchlistDetailsHTML(item, scored)}</td></tr>`
     );
     } catch (err) {
       const symbol = item && item.symbol ? String(item.symbol) : '';
@@ -807,6 +808,22 @@ function renderWatchlistTable() {
   attachTooltipListeners();
 }
 
+const SUMMARY_LABELS = {
+  strong_buy: 'Strong Buy',
+  buy: 'Buy',
+  neutral: 'Neutral',
+  avoid_overvalued: 'Overvalued',
+  fails_filter: 'Fails filter',
+  avoid_no_dividends: 'No divs',
+  insufficient_data: 'No data',
+};
+
+function setWatchlistRecFilter(key) {
+  const next = key || '';
+  wlRecFilter = wlRecFilter === next ? '' : next;
+  renderWatchlistTable();
+}
+
 function recommendationCountsHTML(items) {
   const counts = {};
   for (const key of Object.keys(RECOMMENDATION_ORDER)) counts[key] = 0;
@@ -814,11 +831,18 @@ function recommendationCountsHTML(items) {
     const rec = itemRecommendation(item);
     if (rec in counts) counts[rec] += 1;
   }
-  const parts = Object.keys(RECOMMENDATION_ORDER).map(key => {
-    const label = REC_BADGE_CFG[key]?.label || key;
-    return `<span class="wl-rec-count"><span class="wl-rec-count-label">${label}</span> <strong>${counts[key]}</strong></span>`;
-  }).join('');
-  return `<div class="wl-rec-counts" aria-label="Recommendation counts">${parts}</div>`;
+  const active = wlRecFilter;
+  const total = items.length;
+  const noun = total === 1 ? 'company' : 'companies';
+  const parts = [`<button type="button" class="wl-summary-total${active ? '' : ' active'}" onclick="setWatchlistRecFilter('')">${total} ${noun}</button>`];
+  for (const key of Object.keys(RECOMMENDATION_ORDER)) {
+    if (!counts[key]) continue;
+    const label = SUMMARY_LABELS[key] || REC_BADGE_CFG[key]?.label || key;
+    parts.push(
+      `<button type="button" class="wl-summary-item${active === key ? ' active' : ''}" aria-pressed="${active === key ? 'true' : 'false'}" onclick="setWatchlistRecFilter('${esc(key)}')">${esc(label)} ${counts[key]}</button>`
+    );
+  }
+  return `<div class="wl-summary" aria-label="Recommendation summary">${parts.join('<span class="wl-summary-dot" aria-hidden="true">·</span>')}</div>`;
 }
 
 function setWlSort(col) {
@@ -886,28 +910,32 @@ function historyArrow(from, to) {
 function recommendationChangeHTML(symbol) {
   const latest = latestRecommendationChange(getRecHistory(), symbol);
   if (!latest) return '';
-  const today = localISODate();
-  const summary = formatRecommendationChange(latest, today);
-  const arrow = historyArrow(latest.from, latest.to);
-  const metrics = historyMetricsText(latest.metrics);
-  const entries = chronologicalRecommendationHistory(getRecHistory(), symbol).slice().reverse();
-  const list = entries.map(entry => {
-    const line = formatRecommendationChange(entry, today);
-    const detail = historyMetricsText(entry.metrics);
-    return (
-      `<li class="rec-history-item">` +
-      `<span class="rec-history-move">${esc(line)}</span>` +
-      (detail ? `<span class="rec-history-metrics">${esc(detail)}</span>` : '') +
-      `</li>`
-    );
-  }).join('');
-  return (
-    `<button type="button" class="rec-change" aria-expanded="false" aria-label="Recommendation changed: ${esc(summary)}. ${esc(metrics)}" onclick="event.stopPropagation();toggleRecHistory(this)">` +
-    `<span class="rec-change-arrow" aria-hidden="true">${arrow}</span>` +
-    `<span class="rec-change-text">${esc(summary)}</span>` +
-    `</button>` +
-    `<ul class="rec-history-pop hidden">${list}</ul>`
-  );
+  let line = '';
+  try { line = labelChangeLine(latest, localISODate()); }
+  catch (err) { line = ''; }
+  if (!line) return '';
+  return `<p class="rec-change-line">${esc(line)}</p>`;
+}
+
+function stampScoreStates(item, settings) {
+  if (!item || item.hasScoreInputs !== true || typeof scoreMetrics !== 'function') return;
+  try {
+    const scored = scoreMetrics(Object.assign(inputsFromItem(item), normalizeScoreSettings(settings || {})));
+    item.yieldState = scored.yieldState;
+    item.peState = scored.peState;
+    item.yieldShort = scored.yieldShort === true;
+    item.peShort = scored.peShort === true;
+    item.averageYears = scored.averageYears;
+  } catch (err) { /* the row still refreshes without a change reason */ }
+}
+
+function toggleWatchDetails(button) {
+  const row = button && button.closest ? button.closest('tr') : null;
+  const detail = row && row.nextElementSibling;
+  if (!detail || !detail.classList.contains('wl-detail-row')) return;
+  const open = detail.classList.toggle('hidden') === false;
+  button.setAttribute('aria-expanded', open ? 'true' : 'false');
+  button.textContent = open ? 'Hide details' : 'See details';
 }
 
 function toggleRecHistory(button) {
@@ -923,13 +951,10 @@ function recommendationHistorySectionHTML(symbol) {
   if (!entries.length) return '';
   const today = localISODate();
   const rows = entries.map(entry => {
-    const detail = historyMetricsText(entry.metrics);
-    return (
-      `<li class="rec-history-row">` +
-      `<span class="rec-history-move">${esc(formatRecommendationChange(entry, today))}</span>` +
-      (detail ? `<span class="rec-history-metrics">${esc(detail)}</span>` : '') +
-      `</li>`
-    );
+    let line = '';
+    try { line = labelChangeLine(entry, today); }
+    catch (err) { line = formatRecommendationChange(entry, today); }
+    return `<li class="rec-history-row"><span class="rec-history-move">${esc(line)}</span></li>`;
   }).join('');
   return (
     `<section class="rec-history-block" id="rec-history-block" aria-label="Recommendation history">` +
@@ -1097,6 +1122,14 @@ function applyWatchlistRefresh(symbol, data) {
     hasScoreInputs: true,
   });
   const settings = getScoreSettings();
+  item.scoreSettings = {
+    yieldFloor: settings.yieldFloor,
+    growerFloor: settings.growerFloor,
+    bandPercent: settings.bandPercent,
+    averageYears: settings.averageYears,
+    cutLookbackYears: settings.cutLookbackYears,
+  };
+  stampScoreStates(item, settings);
   const recorded = recordRefreshedRecommendation(getRecHistory(), {
     source: 'refresh',
     previousItem,
@@ -1438,31 +1471,41 @@ function comparisonCellHTML(scored, which) {
   return esc(line);
 }
 
-function watchlistDetailsHTML(item) {
-  const bits = [];
-  const add = (label, value) => {
-    if (value != null && value !== '') bits.push(label + ' ' + value);
-  };
-  add('Payout', item.payoutRatio != null ? Number(item.payoutRatio).toFixed(1) + '%' : null);
-  if (item.fcfDeficit) add('Cash payout', 'negative');
-  else add('Cash payout', item.fcfPayout != null ? Number(item.fcfPayout).toFixed(1) + '%' : null);
-  add('Debt/EBITDA', item.debtToEbitda != null ? Number(item.debtToEbitda).toFixed(2) + 'x' : null);
-  add('P/B', item.priceToBook != null ? Number(item.priceToBook).toFixed(2) + 'x' : null);
-  add('Years raised', item.yearsDividendRaised != null ? String(item.yearsDividendRaised) : null);
-  add('5y CAGR', item.dividendCagr5y != null ? Number(item.dividendCagr5y).toFixed(2) + '%' : null);
-  const trend = item.dividendTrend && WL_TREND_CFG[item.dividendTrend];
-  if (trend) bits.push(trend.label + ' dividend');
-  if (item.trailingDivYield != null) bits.push('Trailing 12M Yield ' + formatYieldPct(item.trailingDivYield));
-  const scored = item.hasScoreInputs === true ? scoreMetrics(Object.assign(inputsFromItem(item), getScoreSettings())) : null;
-  if (scored && scored.reason) bits.unshift(scored.reason);
-  if (scored && scored.yieldLine) bits.unshift(scored.yieldLine);
-  if (scored && scored.peLine) bits.unshift(scored.peLine);
-  const body = bits.length ? bits.join(' · ') : 'Refresh the watchlist to store the extra figures.';
+function detailValue(value) {
+  return value == null || value === '' ? '—' : String(value);
+}
+
+function medianCompareText(current, median, kind) {
+  if (kind === 'pe') {
+    const now = current == null || !Number.isFinite(Number(current)) ? '—' : Number(current).toFixed(1) + 'x';
+    if (median == null) return now + ' · not enough history';
+    return now + ' · ' + Number(median).toFixed(1);
+  }
+  const now = current == null || !Number.isFinite(Number(current)) ? '—' : formatYieldPct(current);
+  if (median == null) return now + ' · not enough history';
+  return now + ' · ' + Number(median).toFixed(2) + '%';
+}
+
+function watchlistDetailsHTML(item, scored) {
+  const row = item || {};
+  const live = scored || null;
+  const years = live && live.averageYears ? live.averageYears : 10;
+  const pairs = [
+    ['P/E vs ' + years + 'y median', medianCompareText(row.per, live && live.peAverage, 'pe')],
+    ['Yield vs ' + years + 'y median', medianCompareText(row.divYield, live && live.yieldAverage, 'yield')],
+    ['Reason', live && live.reason ? live.reason : '—'],
+    ['Payout', row.payoutRatio != null ? Number(row.payoutRatio).toFixed(1) + '%' : '—'],
+    ['Cash payout', row.fcfDeficit ? 'negative' : (row.fcfPayout != null ? Number(row.fcfPayout).toFixed(1) + '%' : '—')],
+    ['Debt/EBITDA', row.debtToEbitda != null ? Number(row.debtToEbitda).toFixed(2) + 'x' : '—'],
+    ['P/B', row.priceToBook != null ? Number(row.priceToBook).toFixed(2) + 'x' : '—'],
+    ['Years raised', row.yearsDividendRaised != null ? String(row.yearsDividendRaised) : '—'],
+    ['5y CAGR', row.dividendCagr5y != null ? Number(row.dividendCagr5y).toFixed(2) + '%' : '—'],
+    ['Trailing 12M yield', row.trailingDivYield != null ? formatYieldPct(row.trailingDivYield) : '—'],
+  ];
   return (
-    `<details class="wl-details" onclick="event.stopPropagation()">` +
-    `<summary>See details</summary>` +
-    `<div class="wl-details-body">${esc(body)}</div>` +
-    `</details>`
+    `<div class="wl-detail-panel"><dl class="wl-detail-grid">` +
+    pairs.map(([label, value]) => `<div><dt>${esc(label)}</dt><dd>${esc(detailValue(value))}</dd></div>`).join('') +
+    `</dl></div>`
   );
 }
 
