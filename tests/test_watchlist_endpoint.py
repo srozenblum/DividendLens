@@ -63,10 +63,24 @@ SCORE_INPUT_KEYS = {
     "fcfPayout",
     "fcfDeficit",
     "dividendCutRecent",
+    "dividendCutYear",
+    "dividendCutYears",
+    "yearsDividendRaised",
+    "epsStatus",
+    "yieldSamples",
+    "pePoints",
+    "asOf",
+    "yieldAverage",
+    "peAverage",
+    "peYearsUsed",
 }
 METRIC_KEYS = {
     "per",
     "dividendYield",
+    "yieldAverage",
+    "peAverage",
+    "peYearsUsed",
+    "epsStatus",
     "trailingDividendYield",
     "yieldComparison",
     "payoutRatio",
@@ -79,6 +93,7 @@ METRIC_KEYS = {
     "yearsDividendRaised",
     "dividendCagr5y",
     "dividendCutRecent",
+    "dividendCutYear",
 }
 ANALYZE_KEYS = WATCHLIST_KEYS | {
     "currentPrice",
@@ -207,10 +222,29 @@ def test_watchlist_shape_matches_scoring_and_skips_the_chart():
         assert row["scoringInputs"]["sector"] == "Communication Services"
         assert row["scoringInputs"]["industry"] == "Telecom Services"
 
-        expected_scores = main.score_stock(INFO, 100.0 / 50.0, 4, 15)
         expected_summary = main.summarize_dividend_yields(DIVS, 40.0, 6.0)
-        assert row["scores"] == expected_scores
-        assert row["scores"]["overallRecommendation"] == "strong_buy"
+        rescored = main.score_metrics(
+            sector=row["scoringInputs"]["sector"],
+            industry=row["scoringInputs"]["industry"],
+            per=row["scoringInputs"]["per"],
+            dividend_yield=row["scoringInputs"]["dividendYield"],
+            debt_to_ebitda=row["scoringInputs"]["debtToEbitda"],
+            price_to_book=row["scoringInputs"]["priceToBook"],
+            payout_percent=row["scoringInputs"]["payoutRatio"],
+            years_raised=row["scoringInputs"]["yearsDividendRaised"],
+            dividend_cut_years=row["scoringInputs"]["dividendCutYears"],
+            eps_status=row["scoringInputs"]["epsStatus"],
+            yield_samples=row["scoringInputs"]["yieldSamples"],
+            pe_points=row["scoringInputs"]["pePoints"],
+            as_of=row["scoringInputs"]["asOf"],
+            fcf_payout=row["scoringInputs"]["fcfPayout"],
+            fcf_deficit=row["scoringInputs"]["fcfDeficit"],
+            yield_floor=4,
+        )
+        assert row["scores"] == rescored
+        assert row["scores"]["peLine"]
+        assert row["scores"]["yieldLine"]
+        assert "not enough history" in row["scores"]["peLine"]
         assert row["metrics"]["trailingDividendYield"] == expected_summary["trailingDividendYield"]
         assert row["metrics"]["yieldComparison"] == expected_summary["yieldComparison"]
         assert row["dividendTrend"] == main.dividend_growth_trend(main._DividendSeries(DIVS))
@@ -240,8 +274,9 @@ def test_watchlist_shape_matches_scoring_and_skips_the_chart():
         assert "cashflow" in called
         assert "calendar" not in called
         assert "balance_sheet" not in called
-        assert "financials" not in called
-        assert not any(name.startswith("history:") for name in called)
+        assert "financials" in called
+        assert "history:10y:1mo" in called
+        assert "history:1y:1wk" not in called
 
         before = len(recorder.names())
         again = asyncio.run(main.watchlist_ticker("VZ", min_yield=4, max_per=15))
@@ -321,8 +356,8 @@ def test_missing_ticker_is_a_404_and_statements_fill_debt():
         assert row["metrics"]["debtToEbitda"] == 4.0
         assert "balance_sheet" in recorder.names()
         assert "financials" in recorder.names()
-        expected = main.score_stock(thin, 4.0, 4, 15)
-        assert row["scores"] == expected
+        assert row["metrics"]["debtToEbitda"] == 4.0
+        assert row["scores"]["debtScore"] == "moderate"
 
         before = len(recorder.names())
         cached = asyncio.run(main.watchlist_ticker("DEBT.CO"))
@@ -363,8 +398,17 @@ def test_batch_streams_each_symbol_and_reports_a_miss():
                 return DIVS.copy()
 
             def history(self, **kwargs):
-                recorder.add("history")
-                raise AssertionError("batch watchlist must not download the price chart")
+                interval = str(kwargs.get("interval"))
+                recorder.add("history:" + interval)
+                if interval == "1wk":
+                    raise AssertionError("batch watchlist must not download the price chart")
+                index = pd.to_datetime(["2024-06-28", "2024-12-31"])
+                return pd.DataFrame({"Close": [40.0, 41.0]}, index=index)
+
+            @property
+            def financials(self):
+                recorder.add("financials:" + self.symbol)
+                return None
 
             @property
             def cashflow(self):
@@ -389,7 +433,8 @@ def test_batch_streams_each_symbol_and_reports_a_miss():
         assert set(by_symbol["vz"]["data"]["scoringInputs"]) == SCORE_INPUT_KEYS
         assert by_symbol["NOPE"]["ok"] is False
         assert "not found" in by_symbol["NOPE"]["error"].lower()
-        assert "history" not in recorder.names()
+        assert "history:1wk" not in recorder.names()
+        assert "history:1mo" in recorder.names()
         assert "calendar" not in recorder.names()
     finally:
         _restore(original)

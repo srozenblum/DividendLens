@@ -20,6 +20,9 @@ DIVIDEND_TTL_SECONDS = 18 * 60 * 60
 STATEMENT_TTL_SECONDS = 18 * 60 * 60
 HISTORY_TTL_SECONDS = 20 * 60
 CALENDAR_TTL_SECONDS = 12 * 60 * 60
+# Monthly prices and annual EPS feed the 5-year averages. They change slowly,
+# so a watchlist refresh should reuse them for a day.
+AVERAGE_TTL_SECONDS = 24 * 60 * 60
 # FX is a live quote, and a portfolio refresh should not keep a stale rate
 # for the whole quote TTL. Ten minutes is short enough to follow the session.
 FX_TTL_SECONDS = 10 * 60
@@ -280,6 +283,47 @@ def cached_cashflow(symbol, fresh=False):
         return yf.Ticker(symbol).cashflow
 
     return cached_load(key, STATEMENT_TTL_SECONDS, load, fresh=fresh)
+
+
+def cached_monthly_prices(symbol, fresh=False):
+    """Up to 10 years of monthly closes, for the dividend-yield average.
+
+    The list is plain dicts so it can be cached and handed to the scorer
+    without keeping a DataFrame. An empty frame is cached too: a ticker
+    with no monthly history should not be downloaded again on every refresh.
+    A raised error is not cached.
+    """
+    key = ("monthly", _symbol_key(symbol))
+
+    def load():
+        hist = yf.Ticker(symbol).history(period="10y", interval="1mo", auto_adjust=True)
+        rows = []
+        if hist is not None and not getattr(hist, "empty", True) and "Close" in getattr(hist, "columns", []):
+            for ts, row in hist.iterrows():
+                try:
+                    close = float(row["Close"])
+                except (TypeError, ValueError, KeyError):
+                    continue
+                if close != close or close <= 0:
+                    continue
+                try:
+                    day = ts.strftime("%Y-%m-%d")
+                except AttributeError:
+                    day = str(ts)[:10]
+                rows.append({"date": day, "close": close})
+        return rows
+
+    return cached_load(key, AVERAGE_TTL_SECONDS, load, fresh=fresh)
+
+
+def cached_financials(symbol, fresh=False):
+    """Annual income statement. Used for trailing EPS, same long TTL as the averages."""
+    key = ("fin", _symbol_key(symbol))
+
+    def load():
+        return yf.Ticker(symbol).financials
+
+    return cached_load(key, AVERAGE_TTL_SECONDS, load, fresh=fresh)
 
 
 def cached_price_history(symbol, fresh=False):

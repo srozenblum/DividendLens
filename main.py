@@ -18,8 +18,10 @@ from yahoo_cache import (
     cached_cashflow,
     cached_dividend_date,
     cached_dividends,
+    cached_financials,
     cached_fx_pairs,
     cached_info,
+    cached_monthly_prices,
     cached_price_history,
     cached_statements,
     call_yahoo,
@@ -119,17 +121,87 @@ def dividend_yield_percent(info: dict):
     return round(_dy_raw, 2)
 
 
-def resolve_score_thresholds(min_yield=None, max_per=None, minYield=None, maxPer=None):
-    """Accept the snake_case query names and the camelCase names the UI sends.
+# The label uses only these. Other ratios stay on the page as detail.
+DEFAULT_YIELD_FLOOR = 4.0
+DEFAULT_GROWER_FLOOR = 3.0
+DEFAULT_BAND_PERCENT = 10.0
+DEFAULT_AVERAGE_YEARS = 5
+DEFAULT_CUT_LOOKBACK_YEARS = 5
+MIN_PE_HISTORY_YEARS = 3
+HISTORY_SAMPLE_DECIMALS = 4
+# Cut years are listed this far back so a shorter or longer lookback can be
+# applied without downloading the dividend history again.
+DIVIDEND_CUT_SCAN_YEARS = 15
 
-    FastAPI binds parameter names exactly, so minYield used to be ignored and
-    every analysis was scored at the 4% / 15x defaults.
+
+def _clamp_number(value, default, low, high):
+    number = safe_float(value)
+    if number is None:
+        return default
+    return min(high, max(low, float(number)))
+
+
+def _clamp_int(value, default, low, high):
+    number = safe_float(value)
+    if number is None:
+        return default
+    return int(min(high, max(low, round(number))))
+
+
+def default_score_settings():
+    return {
+        "yieldFloor": DEFAULT_YIELD_FLOOR,
+        "growerFloor": DEFAULT_GROWER_FLOOR,
+        "bandPercent": DEFAULT_BAND_PERCENT,
+        "averageYears": DEFAULT_AVERAGE_YEARS,
+        "cutLookbackYears": DEFAULT_CUT_LOOKBACK_YEARS,
+    }
+
+
+def resolve_score_settings(
+    yield_floor=None,
+    grower_floor=None,
+    band_percent=None,
+    average_years=None,
+    cut_lookback_years=None,
+    yieldFloor=None,
+    growerFloor=None,
+    bandPercent=None,
+    averageYears=None,
+    cutLookbackYears=None,
+    min_yield=None,
+    minYield=None,
+    max_per=None,
+    maxPer=None,
+):
+    """Accept the names the page sends and the older yield-floor aliases.
+
+    min_yield / minYield still set the yield floor. max_per is accepted so
+    older clients keep working, and it does not change the label: P/E is
+    compared with the company's own history.
     """
-    if min_yield is None:
-        min_yield = 4.0 if minYield is None else minYield
-    if max_per is None:
-        max_per = 15.0 if maxPer is None else maxPer
-    return float(min_yield), float(max_per)
+    settings = default_score_settings()
+    floor = yield_floor if yield_floor is not None else yieldFloor
+    if floor is None:
+        floor = min_yield if min_yield is not None else minYield
+    grower = grower_floor if grower_floor is not None else growerFloor
+    band = band_percent if band_percent is not None else bandPercent
+    years = average_years if average_years is not None else averageYears
+    lookback = cut_lookback_years if cut_lookback_years is not None else cutLookbackYears
+    settings["yieldFloor"] = _clamp_number(floor, DEFAULT_YIELD_FLOOR, 0, 20)
+    settings["growerFloor"] = _clamp_number(grower, DEFAULT_GROWER_FLOOR, 0, 20)
+    settings["bandPercent"] = _clamp_number(band, DEFAULT_BAND_PERCENT, 1, 50)
+    settings["averageYears"] = _clamp_int(years, DEFAULT_AVERAGE_YEARS, 3, 10)
+    settings["cutLookbackYears"] = _clamp_int(lookback, DEFAULT_CUT_LOOKBACK_YEARS, 1, 15)
+    return settings
+
+
+def resolve_score_thresholds(min_yield=None, max_per=None, minYield=None, maxPer=None):
+    """Older helper. The first value is the yield floor; the P/E cap is unused."""
+    settings = resolve_score_settings(
+        min_yield=min_yield, max_per=max_per, minYield=minYield, maxPer=maxPer,
+    )
+    return settings["yieldFloor"], None
 
 
 # A cash payout above this percent warns. Exactly 100% is still covered.
@@ -194,6 +266,321 @@ _SECTOR_NOTES = {
 }
 
 
+def _add_years(day, years):
+    """Same calendar day, or 28 February when the target year has no 29."""
+    try:
+        return day.replace(year=day.year + int(years))
+    except ValueError:
+        return day.replace(year=day.year + int(years), day=28)
+
+
+def _next_month(day):
+    if day.month == 12:
+        return datetime.date(day.year + 1, 1, 1)
+    return datetime.date(day.year, day.month + 1, 1)
+
+
+def _row_day_and_number(row, number_key):
+    if isinstance(row, dict):
+        day = row.get("date")
+        number = row.get(number_key)
+        if number is None and number_key == "close":
+            number = row.get("price")
+        if number is None and number_key == "yield":
+            number = row.get("value")
+    else:
+        day, number = row[0], row[1]
+    return _as_of_date(day), safe_float(number)
+
+
+def historical_yield_samples(price_rows, dividend_rows, as_of=None, years=10):
+    """Monthly trailing-12-month yield over the last `years` years.
+
+    Each sample is the dividends with an ex-date in (that month's price
+    date − 365 days, that date], divided by the last price of the month.
+    A dividend dated exactly 365 days earlier is outside the window.
+    The yield is rounded to 4 decimals before it is stored, so the average
+    later uses the same figures in Python and in the browser.
+    """
+    as_of = _as_of_date(as_of)
+    start = _add_years(as_of, -int(years))
+    by_month = {}
+    for row in price_rows or []:
+        try:
+            day, price = _row_day_and_number(row, "close")
+        except (TypeError, ValueError, IndexError):
+            continue
+        if price is None or price <= 0 or day > as_of:
+            continue
+        key = (day.year, day.month)
+        previous = by_month.get(key)
+        if previous is None or day >= previous[0]:
+            by_month[key] = (day, price)
+
+    payments = []
+    for row in dividend_rows or []:
+        try:
+            day, amount = _row_day_and_number(row, "amount")
+        except (TypeError, ValueError, IndexError):
+            continue
+        if amount is None or amount <= 0 or day > as_of:
+            continue
+        payments.append((day, amount))
+    payments.sort()
+
+    samples = []
+    cursor = datetime.date(start.year, start.month, 1)
+    end_month = datetime.date(as_of.year, as_of.month, 1)
+    while cursor <= end_month:
+        point = by_month.get((cursor.year, cursor.month))
+        if point is not None:
+            day, price = point
+            if start <= day <= as_of:
+                window_start = day - datetime.timedelta(days=365)
+                total = 0.0
+                for ex_date, amount in payments:
+                    if window_start < ex_date <= day:
+                        total += amount
+                yld = displayed_number((total / price) * 100.0, HISTORY_SAMPLE_DECIMALS)
+                if yld is not None:
+                    samples.append({"date": day.isoformat(), "yield": yld})
+        cursor = _next_month(cursor)
+    return samples
+
+
+def historical_pe_points(price_rows, eps_rows, as_of=None, years=10):
+    """Price at each fiscal year end divided by that year's EPS.
+
+    Years with missing, zero or negative EPS are left out. The price is the
+    last close on or before the fiscal period end. Each P/E is rounded to
+    4 decimals.
+    """
+    as_of = _as_of_date(as_of)
+    start = _add_years(as_of, -int(years))
+    prices = []
+    for row in price_rows or []:
+        try:
+            day, price = _row_day_and_number(row, "close")
+        except (TypeError, ValueError, IndexError):
+            continue
+        if price is None or price <= 0 or day > as_of:
+            continue
+        prices.append((day, price))
+    prices.sort()
+
+    points = []
+    for row in eps_rows or []:
+        try:
+            day, eps = _row_day_and_number(row, "eps")
+        except (TypeError, ValueError, IndexError):
+            continue
+        if eps is None or eps <= 0 or day < start or day > as_of:
+            continue
+        price = None
+        for price_day, price_value in prices:
+            if price_day <= day:
+                price = price_value
+            else:
+                break
+        if price is None:
+            continue
+        pe = displayed_number(price / eps, HISTORY_SAMPLE_DECIMALS)
+        if pe is None or pe <= 0:
+            continue
+        points.append({"date": day.isoformat(), "pe": pe})
+    return points
+
+
+def average_yield_samples(samples, as_of=None, years=DEFAULT_AVERAGE_YEARS):
+    """Mean of the monthly yields inside the last `years` years."""
+    as_of = _as_of_date(as_of)
+    start = _add_years(as_of, -int(years))
+    kept = []
+    for sample in samples or []:
+        try:
+            day, value = _row_day_and_number(sample, "yield")
+        except (TypeError, ValueError, IndexError):
+            continue
+        if value is None or day < start or day > as_of:
+            continue
+        kept.append(value)
+    if not kept:
+        return None, 0
+    return displayed_number(sum(kept) / len(kept), HISTORY_SAMPLE_DECIMALS), len(kept)
+
+
+def average_pe_points(points, as_of=None, years=DEFAULT_AVERAGE_YEARS):
+    """Mean P/E of the fiscal years inside the window. One point per year."""
+    as_of = _as_of_date(as_of)
+    start = _add_years(as_of, -int(years))
+    by_year = {}
+    for point in points or []:
+        try:
+            day, value = _row_day_and_number(point, "pe")
+        except (TypeError, ValueError, IndexError):
+            continue
+        if value is None or value <= 0 or day < start or day > as_of:
+            continue
+        previous = by_year.get(day.year)
+        if previous is None or day >= previous[0]:
+            by_year[day.year] = (day, value)
+    if not by_year:
+        return None, 0
+    values = [item[1] for item in by_year.values()]
+    return displayed_number(sum(values) / len(values), HISTORY_SAMPLE_DECIMALS), len(values)
+
+
+def band_state(current, average, higher_is_better, digits, band_percent):
+    """better / near / worse, inclusive on the figures the page prints.
+
+    The band is applied to the displayed average, then both edges are
+    rounded the same way. A yield at or above the high edge is better.
+    A P/E at or below the low edge is better.
+    """
+    shown = displayed_number(current, digits)
+    base = displayed_number(average, digits)
+    if shown is None or base is None or base <= 0:
+        return None
+    band = abs(float(band_percent)) / 100.0
+    high = displayed_number(base * (1.0 + band), digits)
+    low = displayed_number(base * (1.0 - band), digits)
+    if high is None or low is None:
+        return None
+    if higher_is_better:
+        if shown >= high:
+            return "better"
+        if shown <= low:
+            return "worse"
+        return "near"
+    if shown <= low:
+        return "better"
+    if shown >= high:
+        return "worse"
+    return "near"
+
+
+def format_floor_percent(value):
+    shown = displayed_number(value, YIELD_DISPLAY_DECIMALS)
+    if shown is None:
+        return "4"
+    if shown == int(shown):
+        return str(int(shown))
+    return f"{shown:.2f}".rstrip("0").rstrip(".")
+
+
+def newest_cut_year(cut_years, lookback, as_of=None):
+    """Most recent cut year inside the lookback, or None."""
+    as_of = _as_of_date(as_of)
+    latest = as_of.year - 1
+    oldest = latest - int(lookback) + 1
+    hits = []
+    for year in cut_years or []:
+        try:
+            year = int(year)
+        except (TypeError, ValueError):
+            continue
+        if oldest <= year <= latest:
+            hits.append(year)
+    return max(hits) if hits else None
+
+
+def yield_comparison_line(current, average, state, years, short, pays):
+    if not pays:
+        return "Yield — · no dividend"
+    shown = displayed_number(current, YIELD_DISPLAY_DECIMALS)
+    text = "—" if shown is None else f"{shown:.2f}%"
+    if short or average is None:
+        return f"Yield {text} · not enough history ({state})"
+    avg = displayed_number(average, YIELD_DISPLAY_DECIMALS)
+    avg_text = "—" if avg is None else f"{avg:.2f}%"
+    return f"Yield {text} · {int(years)}y avg {avg_text} ({state})"
+
+
+def pe_comparison_line(current, average, state, years, years_used, eps_status):
+    if eps_status == "negative":
+        return "P/E n/a · earnings are negative (worse)"
+    if eps_status != "ok" or current is None:
+        return "P/E n/a · not available (worse)"
+    shown = displayed_number(current, PER_DISPLAY_DECIMALS)
+    if years_used is None or int(years_used) < MIN_PE_HISTORY_YEARS or average is None:
+        return f"P/E {shown:.1f} · not enough history (near)"
+    avg = displayed_number(average, PER_DISPLAY_DECIMALS)
+    return f"P/E {shown:.1f} · {int(years)}y avg {avg:.1f} ({state})"
+
+
+def valuation_reason(yield_state, pe_state, eps_status, pe_short):
+    """One sentence for the label. The two 'better' case uses the short form."""
+    if yield_state == "better" and pe_state == "better":
+        return "Yield above its average and P/E below it"
+    if yield_state == "better" and pe_state == "near" and not pe_short:
+        return "Yield above its average"
+    if yield_state == "near" and pe_state == "better":
+        return "P/E below its average"
+    if yield_state == "better" and pe_state == "worse" and eps_status == "negative":
+        return "Yield above its average but earnings are negative"
+    if yield_state == "better" and pe_state == "worse" and eps_status == "missing":
+        return "Yield above its average but P/E is unavailable"
+    if yield_state == "better" and pe_state == "worse":
+        return "Yield above its average but P/E above it"
+    if yield_state == "worse" and pe_state == "better":
+        return "P/E below its average but yield below it"
+    if yield_state == "near" and pe_state == "near" and pe_short:
+        return "Yield near its average and P/E not enough history"
+    if yield_state == "near" and pe_state == "near":
+        return "Yield and P/E are near their averages"
+    if yield_state == "better" and pe_short:
+        return "Yield above its average"
+    if yield_state == "worse" and pe_state == "near" and not pe_short and eps_status == "ok":
+        return "Yield below its average"
+    if yield_state == "near" and pe_state == "worse" and eps_status == "negative":
+        return "Earnings are negative"
+    if yield_state == "near" and pe_state == "worse" and eps_status == "missing":
+        return "P/E is unavailable"
+    if yield_state == "near" and pe_state == "worse":
+        return "P/E above its average"
+    if yield_state == "worse" and pe_state == "worse" and eps_status == "negative":
+        return "Yield below its average and earnings are negative"
+    if yield_state == "worse" and pe_state == "worse" and eps_status == "missing":
+        return "Yield below its average and P/E is unavailable"
+    if yield_state == "worse" and pe_state == "worse":
+        return "Yield below its average and P/E above it"
+    if yield_state == "worse" and eps_status == "negative":
+        return "Yield below its average and earnings are negative"
+    if yield_state == "worse" and eps_status == "missing":
+        return "Yield below its average and P/E is unavailable"
+    return "Yield and P/E are mixed versus their averages"
+
+
+def current_pe_status(info, price=None):
+    """(eps status, trailing P/E). Negative or missing EPS is not a P/E.
+
+    A positive trailing P/E with no EPS field is treated as positive earnings,
+    because that is how some quote payloads arrive. A forward P/E does not
+    stand in for missing earnings.
+    """
+    info = info or {}
+    eps = safe_float(info.get("trailingEps"))
+    trailing_pe = safe_float(info.get("trailingPE"))
+    if trailing_pe is not None and trailing_pe <= 0:
+        trailing_pe = None
+    if price is None:
+        price = safe_float(info.get("currentPrice") or info.get("regularMarketPrice"))
+    else:
+        price = safe_float(price)
+    if eps is not None and eps <= 0:
+        return "negative", None
+    if eps is not None and eps > 0:
+        pe = trailing_pe
+        if pe is None and price and price > 0:
+            pe = price / eps
+        if pe is None or pe <= 0:
+            return "missing", None
+        return "ok", pe
+    if trailing_pe is not None and trailing_pe > 0:
+        return "ok", trailing_pe
+    return "missing", None
+
+
 def score_metrics(
     sector: str = "",
     industry: str = "",
@@ -202,64 +589,138 @@ def score_metrics(
     debt_to_ebitda=None,
     price_to_book=None,
     payout_percent=None,
-    min_yield: float = 4.0,
-    max_per: float = 15.0,
+    yield_average=None,
+    pe_average=None,
+    pe_years_used=None,
+    years_raised=None,
+    dividend_cut=False,
+    dividend_cut_year=None,
+    dividend_cut_years=None,
+    eps_status=None,
+    yield_samples=None,
+    pe_points=None,
+    as_of=None,
+    yield_floor: float = DEFAULT_YIELD_FLOOR,
+    grower_floor: float = DEFAULT_GROWER_FLOOR,
+    band_percent: float = DEFAULT_BAND_PERCENT,
+    average_years: int = DEFAULT_AVERAGE_YEARS,
+    cut_lookback_years: int = DEFAULT_CUT_LOOKBACK_YEARS,
     fcf_payout=None,
     fcf_deficit=False,
-    dividend_cut=False,
 ) -> dict:
-    """Score already-resolved metrics. payout_percent is on a 0–100 scale.
+    """Label from yield and P/E versus this company's own history, plus a cut filter.
 
     The browser ports this function (static/scoring.js) so a watchlist row
-    can be re-labeled from stored metrics when the yield or P/E slider moves,
-    without calling Yahoo again.
+    can be re-labeled when the settings change, without calling Yahoo again.
 
-    fcf_payout is dividends / free cash flow (or FFO for a REIT) as a
-    percent. fcf_deficit means dividends were paid while that cash figure
-    was not positive. dividend_cut means the regular dividend fell in the
-    last five complete years. Either warning downgrades a Strong Buy to
-    Buy and does nothing to any other label. Missing values do not warn.
+    Debt, book value, payout and the cash-flow payout are still scored for
+    the details section. They do not change the label. A dividend cut in the
+    lookback sets the label to fails_filter. A company that does not pay a
+    dividend stays avoid_no_dividends even if it also cut one.
     """
     profile = get_sector_profile(sector or "", industry or "")
+    as_of = _as_of_date(as_of) if as_of is not None else datetime.date.today()
+    average_years = _clamp_int(average_years, DEFAULT_AVERAGE_YEARS, 3, 10)
+    cut_lookback_years = _clamp_int(cut_lookback_years, DEFAULT_CUT_LOOKBACK_YEARS, 1, 15)
+    band_percent = _clamp_number(band_percent, DEFAULT_BAND_PERCENT, 1, 50)
+    yield_floor = _clamp_number(yield_floor, DEFAULT_YIELD_FLOOR, 0, 20)
+    grower_floor = _clamp_number(grower_floor, DEFAULT_GROWER_FLOOR, 0, 20)
+
+    if yield_samples is not None:
+        yield_average, _months = average_yield_samples(yield_samples, as_of, average_years)
+    if pe_points is not None:
+        pe_average, pe_years_used = average_pe_points(pe_points, as_of, average_years)
 
     per = safe_float(per)
     if per is not None and per <= 0:
+        if eps_status is None:
+            eps_status = "negative"
         per = None
+    if eps_status not in ("ok", "negative", "missing"):
+        eps_status = "missing" if per is None else "ok"
+    if eps_status == "ok" and per is None:
+        eps_status = "missing"
+
     dividend_yield = safe_float(dividend_yield)
+    shown_yield = displayed_number(dividend_yield, YIELD_DISPLAY_DECIMALS)
+    pays = shown_yield is not None and shown_yield > 0
+
     debt_to_ebitda = safe_float(debt_to_ebitda)
     price_to_book = safe_float(price_to_book)
     payout_percent = safe_float(payout_percent)
 
-    if profile in ("reit", "holding"):
-        per_score = "not_applicable"
-    elif per is None:
-        per_score = "unavailable"
-    elif profile == "bank":
-        per_score = "buy" if per < 10 else ("neutral" if per <= 15 else "expensive")
-    elif profile == "tech":
-        per_score = "buy" if per < 20 else ("neutral" if per <= 30 else "expensive")
-    elif profile == "utility":
-        per_score = "buy" if per < 18 else ("neutral" if per <= 22 else "expensive")
+    if dividend_cut_years is not None:
+        dividend_cut_year = newest_cut_year(dividend_cut_years, cut_lookback_years, as_of)
+        dividend_cut = dividend_cut_year is not None
     else:
-        # Default and oil. A P/E at or below max_per is a buy. 15.04 is
-        # shown as 15.0x, so it still meets a 15x cap.
-        shown_per = displayed_number(per, PER_DISPLAY_DECIMALS)
-        shown_cap = displayed_number(max_per, PER_DISPLAY_DECIMALS)
-        per_score = "buy" if shown_per <= shown_cap else ("neutral" if shown_per <= 20 else "expensive")
+        dividend_cut = dividend_cut is True
 
-    # dividend_yield is the forward yield. REIT "buy" stays strictly above 5
-    # and ignores the slider. Every other profile is a buy at or above
-    # min_yield (default 4), using the 2 decimals the yield card shows.
-    # The trailing 12-month yield is display-only and does not change the
-    # recommendation.
-    if dividend_yield is None:
-        yield_score = "none"
-    elif profile == "reit":
-        yield_score = "buy" if dividend_yield > 5 else ("neutral" if dividend_yield >= 3 else "low")
+    yield_short = False
+    if not pays:
+        yield_state = "none"
+    elif yield_average is None or (displayed_number(yield_average, YIELD_DISPLAY_DECIMALS) or 0) <= 0:
+        yield_state = "near"
+        yield_short = True
     else:
-        shown_yield = displayed_number(dividend_yield, YIELD_DISPLAY_DECIMALS)
-        shown_min = displayed_number(min_yield, YIELD_DISPLAY_DECIMALS)
-        yield_score = "buy" if shown_yield >= shown_min else ("neutral" if shown_yield >= 2 else "low")
+        yield_state = band_state(
+            dividend_yield, yield_average, True, YIELD_DISPLAY_DECIMALS, band_percent,
+        ) or "near"
+
+    pe_short = False
+    if eps_status == "negative":
+        pe_state = "worse"
+    elif eps_status == "missing":
+        pe_state = "worse"
+    elif pe_years_used is None or int(pe_years_used) < MIN_PE_HISTORY_YEARS or pe_average is None:
+        pe_state = "near"
+        pe_short = True
+    else:
+        pe_state = band_state(
+            per, pe_average, False, PER_DISPLAY_DECIMALS, band_percent,
+        ) or "near"
+
+    try:
+        raised = int(years_raised)
+    except (TypeError, ValueError):
+        raised = 0
+    if raised < 0:
+        raised = 0
+
+    if not pays:
+        overall = "avoid_no_dividends"
+        reason = "Does not pay a dividend"
+    elif dividend_cut:
+        overall = "fails_filter"
+        if dividend_cut_year:
+            reason = f"Cut its dividend in {int(dividend_cut_year)}"
+        else:
+            reason = "Cut its dividend"
+    else:
+        both_better = yield_state == "better" and pe_state == "better"
+        any_better = yield_state == "better" or pe_state == "better"
+        any_worse = yield_state == "worse" or pe_state == "worse"
+        shown_floor = displayed_number(yield_floor, YIELD_DISPLAY_DECIMALS)
+        shown_grower = displayed_number(grower_floor, YIELD_DISPLAY_DECIMALS)
+        meets_floor = shown_yield is not None and shown_floor is not None and shown_yield >= shown_floor
+        meets_grower = (
+            shown_yield is not None
+            and shown_grower is not None
+            and shown_yield >= shown_grower
+            and raised >= average_years
+        )
+        would_buy = any_better and not any_worse
+        if both_better and meets_floor:
+            overall = "strong_buy"
+        elif would_buy and (meets_floor or meets_grower):
+            overall = "buy"
+        elif any_worse and not any_better:
+            overall = "avoid_overvalued"
+        else:
+            overall = "neutral"
+        if overall == "neutral" and would_buy and not (meets_floor or meets_grower):
+            reason = f"Yield below {format_floor_percent(yield_floor)}%"
+        else:
+            reason = valuation_reason(yield_state, pe_state, eps_status, pe_short)
 
     if debt_to_ebitda is None:
         debt_score = "unavailable"
@@ -292,63 +753,84 @@ def score_metrics(
     else:
         payout_score = "very_high"
 
-    all_scores = [per_score, yield_score, debt_score, book_score, payout_score]
-    unavailable_count = sum(1 for s in all_scores if s == "unavailable")
-
-    if unavailable_count > 2:
-        overall = "insufficient_data"
-    elif yield_score == "none":
-        overall = "avoid_no_dividends"
-    elif per_score == "buy" and yield_score == "buy":
-        overall = "strong_buy"
-    elif (per_score == "buy" or yield_score == "buy") and per_score != "expensive":
-        overall = "buy"
-    elif per_score == "expensive" or yield_score == "low":
-        overall = "avoid_overvalued"
-    else:
-        overall = "neutral"
-
+    # The cut still counts as a sustainability fact for the details section.
+    # It does not downgrade the label; the filter above already decided.
     warning = sustainability_warning(sector, industry, fcf_payout, fcf_deficit, dividend_cut)
-    if overall == "strong_buy" and warning:
-        overall = "buy"
 
     return {
-        "perScore":              per_score,
-        "yieldScore":            yield_score,
-        "debtScore":             debt_score,
-        "bookScore":             book_score,
-        "payoutScore":           payout_score,
+        "perScore": pe_state,
+        "yieldScore": yield_state,
+        "debtScore": debt_score,
+        "bookScore": book_score,
+        "payoutScore": payout_score,
         "overallRecommendation": overall,
+        "reason": reason,
+        "yieldLine": yield_comparison_line(
+            dividend_yield, yield_average, yield_state, average_years, yield_short, pays,
+        ),
+        "peLine": pe_comparison_line(
+            per, pe_average, pe_state, average_years, 0 if pe_years_used is None else pe_years_used, eps_status,
+        ),
+        "yieldState": yield_state,
+        "peState": pe_state,
+        "yieldAverage": None if yield_average is None else displayed_number(yield_average, HISTORY_SAMPLE_DECIMALS),
+        "peAverage": None if pe_average is None else displayed_number(pe_average, HISTORY_SAMPLE_DECIMALS),
+        "peYearsUsed": 0 if pe_years_used is None else int(pe_years_used),
+        "epsStatus": eps_status,
+        "dividendCutYear": int(dividend_cut_year) if dividend_cut and dividend_cut_year else None,
         "sustainabilityWarning": warning,
-        "sectorProfile":         profile,
-        "sectorNote":            _SECTOR_NOTES.get(profile),
+        "sectorProfile": profile,
+        "sectorNote": _SECTOR_NOTES.get(profile),
     }
 
 
 def score_stock(
     info: dict,
     debt_to_ebitda,
-    min_yield: float = 4.0,
-    max_per: float = 15.0,
+    settings=None,
+    yield_average=None,
+    pe_average=None,
+    pe_years_used=None,
+    years_raised=None,
+    dividend_cut=False,
+    dividend_cut_year=None,
+    dividend_cut_years=None,
+    yield_samples=None,
+    pe_points=None,
+    as_of=None,
     fcf_payout=None,
     fcf_deficit=False,
-    dividend_cut=False,
 ) -> dict:
     info = info or {}
+    settings = settings or {}
+    status, per = current_pe_status(info)
     payout = safe_float(info.get("payoutRatio"))
     return score_metrics(
         sector=info.get("sector") or "",
         industry=info.get("industry") or "",
-        per=resolved_per(info),
+        per=per,
         dividend_yield=dividend_yield_percent(info),
         debt_to_ebitda=debt_to_ebitda,
         price_to_book=safe_float(info.get("priceToBook")),
         payout_percent=None if payout is None else payout * 100,
-        min_yield=min_yield,
-        max_per=max_per,
+        yield_average=yield_average,
+        pe_average=pe_average,
+        pe_years_used=pe_years_used,
+        years_raised=years_raised,
+        dividend_cut=dividend_cut,
+        dividend_cut_year=dividend_cut_year,
+        dividend_cut_years=dividend_cut_years,
+        eps_status=status,
+        yield_samples=yield_samples,
+        pe_points=pe_points,
+        as_of=as_of,
+        yield_floor=settings.get("yieldFloor", DEFAULT_YIELD_FLOOR),
+        grower_floor=settings.get("growerFloor", DEFAULT_GROWER_FLOOR),
+        band_percent=settings.get("bandPercent", DEFAULT_BAND_PERCENT),
+        average_years=settings.get("averageYears", DEFAULT_AVERAGE_YEARS),
+        cut_lookback_years=settings.get("cutLookbackYears", DEFAULT_CUT_LOOKBACK_YEARS),
         fcf_payout=fcf_payout,
         fcf_deficit=fcf_deficit,
-        dividend_cut=dividend_cut,
     )
 
 
@@ -539,15 +1021,22 @@ def _run_side_by_side(jobs):
     return out
 
 
-def _load_dividend_inputs(symbol, fresh, fetch_cashflow):
-    """Dividend history, plus the cash-flow statement when the sector uses it."""
-    jobs = [("dividends", lambda: cached_dividends(symbol, fresh=fresh))]
-    if fetch_cashflow:
-        jobs.append(("cashflow", lambda: cached_cashflow(symbol, fresh=fresh)))
+def _load_quote_bundle(symbol, fresh):
+    """Quote, dividends, monthly prices and the income statement, together.
+
+    The price chart is not in this bundle. Cash flow is fetched afterwards,
+    and only when the sector uses it, so a bank does not pay for that call.
+    """
+    jobs = [
+        ("info", lambda: cached_info(symbol, fresh=fresh)),
+        ("dividends", lambda: cached_dividends(symbol, fresh=fresh)),
+        ("prices", lambda: cached_monthly_prices(symbol, fresh=fresh)),
+        ("financials", lambda: cached_financials(symbol, fresh=fresh)),
+    ]
     return _run_side_by_side(jobs)
 
 
-def _build_analysis(ticker: str, min_yield: float, max_per: float, fresh: bool = False, include_history: bool = True):
+def _build_analysis(ticker: str, settings=None, fresh: bool = False, include_history: bool = True):
     """Shared scoring path for /api/analyze and the watchlist.
 
     The watchlist skips the price chart and the dividend calendar. Everything
@@ -555,8 +1044,10 @@ def _build_analysis(ticker: str, min_yield: float, max_per: float, fresh: bool =
     the same data and the same functions either way.
     """
     try:
+        settings = settings or default_score_settings()
         symbol = str(ticker or "").strip()
-        info = cached_info(symbol, fresh=fresh)
+        loaded = _load_quote_bundle(symbol, fresh)
+        info = loaded.get("info") or {}
         if not info or not info.get("quoteType"):
             raise HTTPException(status_code=404, detail=f"Ticker '{ticker}' not found.")
 
@@ -564,38 +1055,50 @@ def _build_analysis(ticker: str, min_yield: float, max_per: float, fresh: bool =
         if price is None:
             raise HTTPException(status_code=404, detail=f"No price data available for '{ticker}'.")
 
-        debt_to_ebitda = _debt_to_ebitda(info, symbol, fresh)
         dividend_yield = dividend_yield_percent(info)
         pays_dividends = dividend_yield is not None and dividend_yield > 0
 
-        last_dividend_date = None
-        price_history = []
+        sector = info.get("sector") or ""
+        industry = info.get("industry") or ""
+        basis = cash_payout_basis(sector, industry)
+        # Chart, calendar and cash flow share one wave. Debt statements stay
+        # out of it when the quote already has the ratio.
+        extra_jobs = []
+        if basis != "skipped":
+            extra_jobs.append(("cashflow", lambda: cached_cashflow(symbol, fresh=fresh)))
         if include_history:
-            try:
-                last_dividend_date = cached_dividend_date(symbol, fresh=fresh)
-            except Exception:
-                last_dividend_date = None
-            try:
-                price_history = cached_price_history(symbol, fresh=fresh)
-            except Exception:
-                price_history = []
+            extra_jobs.append(("calendar", lambda: cached_dividend_date(symbol, fresh=fresh)))
+            extra_jobs.append(("chart", lambda: cached_price_history(symbol, fresh=fresh)))
+        extra = _run_side_by_side(extra_jobs) if extra_jobs else {}
+        debt_to_ebitda = _debt_to_ebitda(info, symbol, fresh)
+        last_dividend_date = extra.get("calendar") if include_history else None
+        price_history = extra.get("chart") or [] if include_history else []
 
-        per_raw = resolved_per(info)
+        eps_status, per_raw = current_pe_status(info, price)
         payout = safe_float(info.get("payoutRatio"))
         ptb = safe_float(info.get("priceToBook"))
         payout_percent = None if payout is None else payout * 100
-        sector = info.get("sector") or ""
-        industry = info.get("industry") or ""
-        # Dividends and the cash-flow statement are independent. Fetching
-        # them together keeps the extra statement off the critical path.
-        # Banks and insurers skip the statement entirely.
-        basis = cash_payout_basis(sector, industry)
-        loaded = _load_dividend_inputs(symbol, fresh, fetch_cashflow=basis != "skipped")
         divs = loaded.get("dividends")
         try:
-            sustainability = assemble_sustainability(sector, industry, divs, loaded.get("cashflow"))
+            sustainability = assemble_sustainability(sector, industry, divs, extra.get("cashflow"))
         except Exception:
             sustainability = empty_sustainability()
+        as_of = datetime.date.today()
+        price_rows = loaded.get("prices") or []
+        dividend_rows = [
+            {"date": ex_date.isoformat(), "amount": amount}
+            for ex_date, amount in _dividend_payments(divs)
+        ]
+        try:
+            yield_samples = historical_yield_samples(price_rows, dividend_rows, as_of, years=10)
+        except Exception:
+            yield_samples = []
+        try:
+            pe_points = historical_pe_points(
+                price_rows, annual_eps_points(loaded.get("financials")), as_of, years=10,
+            )
+        except Exception:
+            pe_points = []
         scores = score_metrics(
             sector=sector,
             industry=industry,
@@ -604,11 +1107,19 @@ def _build_analysis(ticker: str, min_yield: float, max_per: float, fresh: bool =
             debt_to_ebitda=debt_to_ebitda,
             price_to_book=ptb,
             payout_percent=payout_percent,
-            min_yield=min_yield,
-            max_per=max_per,
+            years_raised=sustainability.get("yearsDividendRaised"),
+            dividend_cut_years=sustainability.get("dividendCutYears") or [],
+            eps_status=eps_status,
+            yield_samples=yield_samples,
+            pe_points=pe_points,
+            as_of=as_of.isoformat(),
+            yield_floor=settings.get("yieldFloor", DEFAULT_YIELD_FLOOR),
+            grower_floor=settings.get("growerFloor", DEFAULT_GROWER_FLOOR),
+            band_percent=settings.get("bandPercent", DEFAULT_BAND_PERCENT),
+            average_years=settings.get("averageYears", DEFAULT_AVERAGE_YEARS),
+            cut_lookback_years=settings.get("cutLookbackYears", DEFAULT_CUT_LOOKBACK_YEARS),
             fcf_payout=sustainability["fcfPayout"],
             fcf_deficit=sustainability["fcfDeficit"],
-            dividend_cut=sustainability["dividendCutRecent"],
         )
         dividend_trend = dividend_growth_trend(_DividendSeries(divs))
         try:
@@ -634,6 +1145,10 @@ def _build_analysis(ticker: str, min_yield: float, max_per: float, fresh: bool =
             "metrics": {
                 "per": round(per_raw, 2) if per_raw is not None else None,
                 "dividendYield": dividend_yield,
+                "yieldAverage": scores.get("yieldAverage"),
+                "peAverage": scores.get("peAverage"),
+                "peYearsUsed": scores.get("peYearsUsed"),
+                "epsStatus": eps_status,
                 "trailingDividendYield": yield_summary["trailingDividendYield"],
                 "yieldComparison": yield_summary["yieldComparison"],
                 "payoutRatio": round(payout_percent, 2) if payout_percent is not None else None,
@@ -645,12 +1160,13 @@ def _build_analysis(ticker: str, min_yield: float, max_per: float, fresh: bool =
                 "yearsDividendPaid": sustainability["yearsDividendPaid"],
                 "yearsDividendRaised": sustainability["yearsDividendRaised"],
                 "dividendCagr5y": sustainability["dividendCagr5y"],
-                "dividendCutRecent": sustainability["dividendCutRecent"],
+                "dividendCutRecent": scores.get("dividendCutYear") is not None,
+                "dividendCutYear": scores.get("dividendCutYear"),
             },
             # Exact inputs score_metrics used. The watchlist stores these so
-            # labels can be recomputed when the sliders move. The cash payout
-            # and the cut flag are part of that, or a refresh would forget
-            # the sustainability warning the moment a slider moves.
+            # the label can be recomputed when the settings change, without
+            # calling Yahoo again. Samples cover 10 years; the year setting
+            # picks the window.
             "scoringInputs": {
                 "sector": info.get("sector") or "",
                 "industry": info.get("industry") or "",
@@ -661,7 +1177,17 @@ def _build_analysis(ticker: str, min_yield: float, max_per: float, fresh: bool =
                 "payoutRatio": payout_percent,
                 "fcfPayout": sustainability["fcfPayout"],
                 "fcfDeficit": sustainability["fcfDeficit"],
-                "dividendCutRecent": sustainability["dividendCutRecent"],
+                "dividendCutRecent": scores.get("dividendCutYear") is not None,
+                "dividendCutYear": scores.get("dividendCutYear"),
+                "dividendCutYears": sustainability.get("dividendCutYears") or [],
+                "yearsDividendRaised": sustainability.get("yearsDividendRaised"),
+                "epsStatus": eps_status,
+                "yieldSamples": yield_samples,
+                "pePoints": pe_points,
+                "asOf": as_of.isoformat(),
+                "yieldAverage": scores.get("yieldAverage"),
+                "peAverage": scores.get("peAverage"),
+                "peYearsUsed": scores.get("peYearsUsed"),
             },
             "dividendInfo": {
                 "paysDividends": pays_dividends,
@@ -695,8 +1221,31 @@ def _build_analysis(ticker: str, min_yield: float, max_per: float, fresh: bool =
         raise HTTPException(status_code=500, detail=str(e))
 
 
-def _watchlist_row(ticker: str, min_yield: float, max_per: float, fresh: bool = False):
-    return _build_analysis(ticker, min_yield, max_per, fresh, include_history=False)
+def _watchlist_row(ticker: str, settings=None, fresh: bool = False):
+    return _build_analysis(ticker, settings, fresh, include_history=False)
+
+
+def _settings_from_request(
+    min_yield, max_per, minYield, maxPer,
+    yield_floor, grower_floor, band_percent, average_years, cut_lookback_years,
+    yieldFloor, growerFloor, bandPercent, averageYears, cutLookbackYears,
+):
+    return resolve_score_settings(
+        yield_floor=yield_floor,
+        grower_floor=grower_floor,
+        band_percent=band_percent,
+        average_years=average_years,
+        cut_lookback_years=cut_lookback_years,
+        yieldFloor=yieldFloor,
+        growerFloor=growerFloor,
+        bandPercent=bandPercent,
+        averageYears=averageYears,
+        cutLookbackYears=cutLookbackYears,
+        min_yield=min_yield,
+        minYield=minYield,
+        max_per=max_per,
+        maxPer=maxPer,
+    )
 
 
 @app.get("/api/analyze/{ticker}")
@@ -706,11 +1255,25 @@ async def analyze_ticker(
     max_per: Optional[float] = None,
     minYield: Optional[float] = None,
     maxPer: Optional[float] = None,
+    yield_floor: Optional[float] = None,
+    grower_floor: Optional[float] = None,
+    band_percent: Optional[float] = None,
+    average_years: Optional[int] = None,
+    cut_lookback_years: Optional[int] = None,
+    yieldFloor: Optional[float] = None,
+    growerFloor: Optional[float] = None,
+    bandPercent: Optional[float] = None,
+    averageYears: Optional[int] = None,
+    cutLookbackYears: Optional[int] = None,
     fresh: bool = False,
 ):
-    min_yield, max_per = resolve_score_thresholds(min_yield, max_per, minYield, maxPer)
+    settings = _settings_from_request(
+        min_yield, max_per, minYield, maxPer,
+        yield_floor, grower_floor, band_percent, average_years, cut_lookback_years,
+        yieldFloor, growerFloor, bandPercent, averageYears, cutLookbackYears,
+    )
     try:
-        return await asyncio.to_thread(_build_analysis, ticker, min_yield, max_per, fresh, True)
+        return await asyncio.to_thread(_build_analysis, ticker, settings, fresh, True)
     except HTTPException:
         raise
     except Exception as e:
@@ -724,12 +1287,26 @@ async def watchlist_ticker(
     max_per: Optional[float] = None,
     minYield: Optional[float] = None,
     maxPer: Optional[float] = None,
+    yield_floor: Optional[float] = None,
+    grower_floor: Optional[float] = None,
+    band_percent: Optional[float] = None,
+    average_years: Optional[int] = None,
+    cut_lookback_years: Optional[int] = None,
+    yieldFloor: Optional[float] = None,
+    growerFloor: Optional[float] = None,
+    bandPercent: Optional[float] = None,
+    averageYears: Optional[int] = None,
+    cutLookbackYears: Optional[int] = None,
     fresh: bool = False,
 ):
     """One watchlist row: the inputs the live recommendation uses, both yields, trend, name and sector."""
-    min_yield, max_per = resolve_score_thresholds(min_yield, max_per, minYield, maxPer)
+    settings = _settings_from_request(
+        min_yield, max_per, minYield, maxPer,
+        yield_floor, grower_floor, band_percent, average_years, cut_lookback_years,
+        yieldFloor, growerFloor, bandPercent, averageYears, cutLookbackYears,
+    )
     try:
-        return await asyncio.to_thread(_watchlist_row, ticker, min_yield, max_per, fresh)
+        return await asyncio.to_thread(_watchlist_row, ticker, settings, fresh)
     except HTTPException:
         raise
     except Exception as e:
@@ -742,6 +1319,16 @@ class WatchlistBatch(BaseModel):
     max_per: Optional[float] = None
     minYield: Optional[float] = None
     maxPer: Optional[float] = None
+    yield_floor: Optional[float] = None
+    grower_floor: Optional[float] = None
+    band_percent: Optional[float] = None
+    average_years: Optional[int] = None
+    cut_lookback_years: Optional[int] = None
+    yieldFloor: Optional[float] = None
+    growerFloor: Optional[float] = None
+    bandPercent: Optional[float] = None
+    averageYears: Optional[int] = None
+    cutLookbackYears: Optional[int] = None
     fresh: bool = False
 
 
@@ -769,8 +1356,10 @@ def _error_text(exc) -> str:
     return str(exc)
 
 
-async def iter_watchlist_rows(symbols, min_yield: float = 4.0, max_per: float = 15.0, fresh: bool = False):
+async def iter_watchlist_rows(symbols, min_yield: float = 4.0, max_per: float = 15.0, fresh: bool = False, settings=None):
     """Yield watchlist rows as each ticker finishes. Order is completion order."""
+    if settings is None:
+        settings = resolve_score_settings(min_yield=min_yield, max_per=max_per)
     cleaned = _unique_symbols(symbols)
     if not cleaned:
         return
@@ -780,7 +1369,7 @@ async def iter_watchlist_rows(symbols, min_yield: float = 4.0, max_per: float = 
     async def worker(symbol):
         async with slot:
             try:
-                data = await asyncio.to_thread(_watchlist_row, symbol, min_yield, max_per, fresh)
+                data = await asyncio.to_thread(_watchlist_row, symbol, settings, fresh)
                 await queue.put({"symbol": symbol, "ok": True, "data": data})
             except HTTPException as exc:
                 await queue.put({"symbol": symbol, "ok": False, "error": _error_text(exc)})
@@ -812,12 +1401,14 @@ async def iter_watchlist_rows(symbols, min_yield: float = 4.0, max_per: float = 
 async def watchlist_batch(body: WatchlistBatch):
     """Refresh many tickers. Each line of the body is one JSON result, as it finishes."""
 
-    min_yield, max_per = resolve_score_thresholds(
+    settings = _settings_from_request(
         body.min_yield, body.max_per, body.minYield, body.maxPer,
+        body.yield_floor, body.grower_floor, body.band_percent, body.average_years, body.cut_lookback_years,
+        body.yieldFloor, body.growerFloor, body.bandPercent, body.averageYears, body.cutLookbackYears,
     )
 
     async def ndjson():
-        async for item in iter_watchlist_rows(body.symbols, min_yield, max_per, body.fresh):
+        async for item in iter_watchlist_rows(body.symbols, fresh=body.fresh, settings=settings):
             yield json.dumps(item, separators=(",", ":")) + "\n"
 
     return StreamingResponse(
@@ -1125,6 +1716,8 @@ def empty_sustainability():
         "yearsDividendRaised": None,
         "dividendCagr5y": None,
         "dividendCutRecent": False,
+        "dividendCutYear": None,
+        "dividendCutYears": [],
     }
 
 
@@ -1531,10 +2124,12 @@ def _unknown_dividend_history():
         "yearsDividendRaised": None,
         "dividendCagr5y": None,
         "dividendCutRecent": False,
+        "dividendCutYear": None,
+        "dividendCutYears": [],
     }
 
 
-def dividend_history_metrics(divs, as_of=None):
+def dividend_history_metrics(divs, as_of=None, lookback_years=None):
     """Consecutive years paid, consecutive years raised, and 5-year CAGR.
 
     Counts end at the last complete calendar year. `divs` of None means
@@ -1575,29 +2170,38 @@ def dividend_history_metrics(divs, as_of=None):
         raised_years += 1
         year -= 1
 
-    cut = False
+    # The boolean still means "a cut inside the lookback" (5 years unless
+    # the caller asks for another window). The year list covers a longer
+    # scan so the page can apply a different lookback without a new fetch.
+    lookback = RECENT_DIVIDEND_CUT_YEARS if lookback_years is None else max(1, int(lookback_years))
+    scan = max(lookback, DIVIDEND_CUT_SCAN_YEARS)
+    cut_years = []
     oldest = min(paid_set) if paid_set else None
-    for offset in range(RECENT_DIVIDEND_CUT_YEARS):
+    for offset in range(scan):
         year = latest - offset
         if oldest is None or year < oldest:
             continue
+        detected = False
         if year in rates and (year - 1) in rates:
             if _dividend_direction(rates[year], rates[year - 1]) == "cut":
-                cut = True
-                break
-            continue
-        # An empty year with payments on both sides can be a hole in the
-        # history, so it is not a cut. A stop is an empty year at the end,
-        # after a year that was paid.
-        if year not in paid_set and (year - 1) in paid_set:
+                detected = True
+        elif year not in paid_set and (year - 1) in paid_set:
+            # An empty year with payments on both sides can be a hole in the
+            # history, so it is not a cut. A stop is an empty year at the end,
+            # after a year that was paid.
             later_paid = False
             for earlier in range(offset):
                 if (latest - earlier) in paid_set:
                     later_paid = True
                     break
             if not later_paid:
-                cut = True
-                break
+                detected = True
+        if detected:
+            cut_years.append(year)
+
+    in_window = [year for year in cut_years if year >= latest - lookback + 1]
+    cut = bool(in_window)
+    cut_year = max(in_window) if in_window else None
 
     cagr = None
     end = rates.get(latest)
@@ -1611,7 +2215,60 @@ def dividend_history_metrics(divs, as_of=None):
         "yearsDividendRaised": raised_years,
         "dividendCagr5y": cagr,
         "dividendCutRecent": cut,
+        "dividendCutYear": cut_year,
+        "dividendCutYears": cut_years,
     }
+
+
+_EPS_LABELS = ("Diluted EPS", "Basic EPS")
+_EPS_NET_INCOME_LABELS = (
+    "Net Income Common Stockholders",
+    "Net Income",
+    "Net Income From Continuing Operations",
+)
+_EPS_SHARES_LABELS = (
+    "Diluted Average Shares",
+    "Basic Average Shares",
+    "Ordinary Shares Number",
+)
+
+
+def annual_eps_points(frame):
+    """Fiscal-year EPS from an income statement. Empty when the frame is missing.
+
+    Prefer the EPS line. Otherwise net income divided by diluted shares.
+    Negative EPS is kept so the caller can see the year and skip it.
+    """
+    points = []
+    if frame is None or getattr(frame, "empty", True):
+        return points
+    for column in _statement_columns(frame):
+        when = _column_time(column)
+        if when == datetime.datetime.min:
+            continue
+        eps = None
+        for label in _EPS_LABELS:
+            eps = _statement_value(frame, (label,), column)
+            if eps is not None:
+                break
+        if eps is None:
+            net = None
+            for label in _EPS_NET_INCOME_LABELS:
+                net = _statement_value(frame, (label,), column)
+                if net is not None:
+                    break
+            shares = None
+            for label in _EPS_SHARES_LABELS:
+                candidate = _statement_value(frame, (label,), column)
+                if candidate is not None and candidate > 0:
+                    shares = candidate
+                    break
+            if net is not None and shares:
+                eps = net / shares
+        if eps is None:
+            continue
+        points.append({"date": when.date().isoformat(), "eps": float(eps)})
+    return points
 
 
 def assemble_sustainability(sector, industry, divs, cashflow):

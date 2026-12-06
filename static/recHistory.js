@@ -13,7 +13,8 @@ const REC_HISTORY_LABELS = {
   buy: 'Buy',
   neutral: 'Neutral',
   avoid_overvalued: 'Overvalued',
-  avoid_no_dividends: 'No Divs',
+  fails_filter: 'Fails filter',
+  avoid_no_dividends: 'No dividends',
   avoid: 'Avoid',
   insufficient_data: 'No Data',
 };
@@ -57,14 +58,18 @@ function recommendationKeyMetrics(metrics) {
     payoutRatio: finiteMetric(src.payoutRatio),
     debtToEbitda: finiteMetric(src.debtToEbitda),
     priceToBook: finiteMetric(src.priceToBook),
-    minYield: finiteMetric(src.minYield),
-    maxPer: finiteMetric(src.maxPer),
+    minYield: finiteMetric(src.minYield != null ? src.minYield : src.yieldFloor),
+    yieldFloor: finiteMetric(src.yieldFloor != null ? src.yieldFloor : src.minYield),
+    growerFloor: finiteMetric(src.growerFloor),
+    bandPercent: finiteMetric(src.bandPercent),
     dividendCut: src.dividendCut === true,
   };
 }
 
 function metricsFromWatchItem(item, minYield, maxPer) {
   const row = item || {};
+  const settings = minYield && typeof minYield === 'object' ? minYield : null;
+  const floor = settings ? (settings.yieldFloor != null ? settings.yieldFloor : settings.minYield) : minYield;
   return recommendationKeyMetrics({
     forwardYield: row.divYield,
     trailingYield: row.trailingDivYield,
@@ -72,8 +77,10 @@ function metricsFromWatchItem(item, minYield, maxPer) {
     payoutRatio: row.payoutRatio,
     debtToEbitda: row.debtToEbitda,
     priceToBook: row.priceToBook,
-    minYield: minYield,
-    maxPer: maxPer,
+    minYield: floor,
+    yieldFloor: floor,
+    growerFloor: settings ? settings.growerFloor : null,
+    bandPercent: settings ? settings.bandPercent : null,
     dividendCut: row.dividendCutRecent === true,
   });
 }
@@ -157,11 +164,18 @@ function recordRefreshedRecommendation(history, input) {
   const scorer = recommendationScorer(src.scorer);
   let previousLabel = src.previousLabel;
   let nextLabel = src.nextLabel;
+  const passed = src.settings || {
+    yieldFloor: src.yieldFloor != null ? src.yieldFloor : src.minYield,
+    growerFloor: src.growerFloor,
+    bandPercent: src.bandPercent,
+    averageYears: src.averageYears,
+    cutLookbackYears: src.cutLookbackYears,
+  };
   if (scorer && src.previousItem && src.nextItem) {
-    previousLabel = scorer(src.previousItem, src.minYield, src.maxPer);
-    nextLabel = scorer(src.nextItem, src.minYield, src.maxPer);
+    previousLabel = scorer(src.previousItem, passed, src.maxPer);
+    nextLabel = scorer(src.nextItem, passed, src.maxPer);
   }
-  const metrics = src.metrics || metricsFromWatchItem(src.nextItem, src.minYield, src.maxPer);
+  const metrics = src.metrics || metricsFromWatchItem(src.nextItem, passed, src.maxPer);
   const symbol = src.symbol || (src.nextItem && src.nextItem.symbol) || (src.previousItem && src.previousItem.symbol);
   return applyRecommendationHistory(history, {
     symbol: symbol,
