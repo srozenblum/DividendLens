@@ -948,6 +948,64 @@ tr.row-fails-filter .wl-ticker { color: var(--text-muted); }
   font-size: 13px;
   line-height: 1.45;
 }
+.detail-summary { margin: 0 0 14px; }
+.detail-line {
+  display: flex;
+  align-items: center;
+  gap: 2px;
+}
+.detail-line:empty { display: none; }
+.detail-sections {
+  display: grid;
+  grid-template-columns: 1fr 1fr;
+  gap: 16px 32px;
+}
+.detail-section h3 {
+  margin: 0 0 6px;
+  font-size: 11px;
+  font-weight: 600;
+  letter-spacing: 0.05em;
+  text-transform: uppercase;
+  color: var(--text-dim);
+}
+.kv-list { margin: 0; }
+.kv-row {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) auto;
+  gap: 4px 12px;
+  align-items: baseline;
+  padding: 5px 0;
+  border-top: 1px solid var(--border-soft);
+}
+.kv-row:first-child { border-top: 0; padding-top: 0; }
+.kv-row dt {
+  margin: 0;
+  color: var(--text-secondary);
+  font-size: 13px;
+  font-weight: 500;
+}
+.kv-row dd {
+  margin: 0;
+  text-align: right;
+  color: var(--text);
+  font-size: 13px;
+}
+.kv-status {
+  display: block;
+  margin-top: 1px;
+  color: var(--text-secondary);
+  font-size: 11px;
+  font-weight: 500;
+  line-height: 1.3;
+}
+.kv-unused .kv-value,
+.kv-unused .kv-status { color: var(--text-secondary); }
+.sector-note-line {
+  margin: 12px 0 0;
+  color: var(--text-secondary);
+  font-size: 12px;
+  line-height: 1.4;
+}
 .settings-hint {
   font-size: 11px;
   color: var(--text-muted);
@@ -1989,6 +2047,7 @@ input[type="date"].form-input::-webkit-calendar-picker-indicator { filter: inver
   .rec-change, .rec-change-line { max-width: none; }
   .rec-history-row { flex-direction: column; gap: 2px; }
   .wl-detail-grid { grid-template-columns: 1fr; }
+  .detail-sections { grid-template-columns: 1fr; }
   .wl-detail-panel { width: min(720px, calc(100vw - 32px)); max-width: calc(100vw - 32px); }
   .data-table th, .data-table td { padding: 8px 8px; }
   .td-sector, .data-table th:nth-child(6) { display: none; }
@@ -2208,7 +2267,7 @@ tr:hover .ticker-goto-icon { opacity: 1; }
 .holdings-table .num { white-space: nowrap; }
 .money-native { color: var(--text-secondary); }
 .money-aud { color: var(--text); font-weight: 600; }
-.table-btn-hold {
+.table-btn-buy {
   background: var(--green-dim);
   color: var(--green);
   border: none;
@@ -2219,7 +2278,7 @@ tr:hover .ticker-goto-icon { opacity: 1; }
   font-family: inherit;
   cursor: pointer;
 }
-.table-btn-hold:hover { background: var(--hold-hover); }
+.table-btn-buy:hover { background: var(--hold-hover); }
 .holding-add-btn { margin-left: 8px; }
 
 .cal-grid {

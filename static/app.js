@@ -772,8 +772,7 @@ function renderWatchlistTable() {
       `<td data-note-sym="${esc(item.symbol)}">${notePreviewHTML(item.notes || '', item.symbol)}</td>` +
       `<td class="details-cell"><button type="button" class="wl-detail-toggle" aria-expanded="false" onclick="event.stopPropagation();toggleWatchDetails(this)">See details</button></td>` +
       `<td><div class="table-actions">` +
-      `<button class="table-btn-analyze" onclick="event.stopPropagation();analyzeStock('${esc(item.symbol)}')">Analyze</button>` +
-      `<button class="table-btn-hold" title="Record a purchase in your portfolio" onclick="event.stopPropagation();openPurchaseFromList('${esc(item.symbol)}')">Hold</button>` +
+      `<button class="table-btn-buy" title="Record a purchase in your portfolio" onclick="event.stopPropagation();openPurchaseFromList('${esc(item.symbol)}')">Buy</button>` +
       `<button class="table-btn-remove" title="Remove" onclick="event.stopPropagation();removeFromWatchlist('${esc(item.symbol)}')">×</button>` +
       `</div></td>` +
       `</tr>` +
@@ -1394,29 +1393,10 @@ async function analyzeStock(ticker) {
     currentPer           = data.metrics.per;
     currentDividendTrend = data.dividendTrend;
     renderResults(data);
-    fetchAndRenderHistoricalYield(currentTicker);
   } catch {
     if (currentTicker !== requested) return;
     showError('Network error — please check your connection and try again.');
   }
-}
-
-async function fetchAndRenderHistoricalYield(ticker) {
-  try {
-    const res = await fetch(`/api/historical-yield?symbol=${encodeURIComponent(ticker)}`);
-    if (!res.ok) return;
-    const data = await res.json();
-    if (currentTicker !== ticker) return; // stale response
-    const el = document.getElementById('historical-yield-context');
-    if (!el || data.context === 'unavailable') return;
-    const avg = data.avgYield3y != null ? data.avgYield3y.toFixed(1) : '—';
-    const map = {
-      above_average: `<span class="hist-yield above">↑ Above 3yr avg (${avg}%)</span>`,
-      below_average: `<span class="hist-yield below">↓ Below 3yr avg (${avg}%)</span>`,
-      at_average:    `<span class="hist-yield at">≈ In line with 3yr avg (${avg}%)</span>`,
-    };
-    el.innerHTML = map[data.context] || '';
-  } catch (_) {}
 }
 
 function showLoading() {
@@ -1724,8 +1704,8 @@ function updateAnalysisScoreDom(scores) {
   }
   const yieldLine = document.getElementById('analysis-yield-line');
   const peLine = document.getElementById('analysis-pe-line');
-  if (yieldLine) yieldLine.textContent = scores.yieldLine || '';
-  if (peLine) peLine.textContent = scores.peLine || '';
+  if (yieldLine) yieldLine.innerHTML = comparisonLineHTML(scores.yieldLine, 'yield', scores);
+  if (peLine) peLine.innerHTML = comparisonLineHTML(scores.peLine, 'pe', scores);
   attachTooltipListeners();
   const root = document.getElementById('results-content');
   if (!root) return;
@@ -1738,97 +1718,115 @@ function updateAnalysisScoreDom(scores) {
   }
 }
 
+function comparisonDisplayLine(line) {
+  return String(line || '').replace(/\s+\((better|near|worse|none)\)\s*$/, '');
+}
+
+function comparisonLineHTML(line, kind, scores) {
+  const text = comparisonDisplayLine(line);
+  if (!text) return '';
+  return esc(text) + metricWithDotHTML('', kind, scores);
+}
+
+function scoreStatusLabel(scoreKey, value) {
+  if (value == null || value === 'unavailable') return '';
+  if (value === 'not_applicable') return 'Not used';
+  const cfg = (SCORE_CFG[scoreKey] || {})[value];
+  return cfg ? cfg.label : '';
+}
+
+function analysisKvRow(label, value, tooltip, status, unused) {
+  const tip = tooltip
+    ? `<span class="info-icon info-icon-inline" data-tooltip="${esc(tooltip)}" onclick="event.stopPropagation()">ⓘ</span>`
+    : '';
+  const word = status && status !== 'n/a' && status !== 'N/A' ? `<span class="kv-status">${esc(status)}</span>` : '';
+  return (
+    `<div class="kv-row${unused ? ' kv-unused' : ''}">` +
+    `<dt>${esc(label)}${tip}</dt>` +
+    `<dd><span class="kv-value">${esc(detailValue(value))}</span>${word}</dd>` +
+    `</div>`
+  );
+}
+
+function analysisDetailsHTML(data, scores) {
+  const src = data || {};
+  const metrics = src.metrics || {};
+  const live = scores || {};
+  const where = analysisSectorIndustry(src);
+  const excluded = ratiosExcludedFromScore(where.sector, where.industry);
+  const bookUnused = excluded.includes('priceToBook');
+  const debtUnused = excluded.includes('debtToEbitda');
+  const bookMetric = METRICS.find(item => item.key === 'priceToBook') || {};
+  const debtMetric = METRICS.find(item => item.key === 'debtToEbitda') || {};
+  const payoutMetric = METRICS.find(item => item.key === 'payoutRatio') || {};
+  const cash = fcfPayoutCard(metrics);
+  const paid = yearsBadge(metrics.yearsDividendPaid, 'None', 'Paid');
+  const raised = yearsBadge(metrics.yearsDividendRaised, 'Flat', 'Raised');
+  const cagr = cagrBadge(metrics.dividendCagr5y);
+  const cut = live.dividendCutYear != null
+    || metrics.dividendCutRecent === true
+    || (src.scoringInputs && src.scoringInputs.dividendCutRecent === true);
+  const cagrStatus = cut && cagr.label === 'Growing' ? '' : (cagr.label === 'n/a' ? '' : cagr.label);
+  const cashUnused = metrics.fcfPayoutBasis === 'skipped';
+  const sectorNote = live.sectorNote || (src.scores && src.scores.sectorNote) || '';
+  const valuation = [
+    analysisKvRow(
+      'P/B',
+      metrics.priceToBook != null ? Number(metrics.priceToBook).toFixed(2) + 'x' : '—',
+      bookUnused ? ratioUnusedTooltip('priceToBook') : bookMetric.tooltip,
+      bookUnused ? 'Not used' : scoreStatusLabel('bookScore', live.bookScore),
+      bookUnused
+    ),
+    analysisKvRow(
+      'Debt/EBITDA',
+      metrics.debtToEbitda != null ? Number(metrics.debtToEbitda).toFixed(2) + 'x' : '—',
+      debtUnused ? ratioUnusedTooltip('debtToEbitda') : debtMetric.tooltip,
+      debtUnused ? 'Not used' : scoreStatusLabel('debtScore', live.debtScore),
+      debtUnused
+    ),
+  ].join('');
+  const dividend = [
+    analysisKvRow('Trailing 12M yield', metrics.trailingDividendYield == null ? '—' : formatYieldPct(metrics.trailingDividendYield), YIELD_TRAILING_TOOLTIP, ''),
+    analysisKvRow(
+      'Payout',
+      metrics.payoutRatio != null ? Number(metrics.payoutRatio).toFixed(1) + '%' : '—',
+      payoutMetric.tooltip,
+      scoreStatusLabel('payoutScore', live.payoutScore)
+    ),
+    analysisKvRow(cash.label === 'FFO Payout' ? 'FFO payout' : 'FCF payout', cash.value, cash.tooltip, cash.badge.label, cashUnused),
+    analysisKvRow('Years paid', formatSustainYears(metrics.yearsDividendPaid), YEARS_PAID_TOOLTIP, paid.label),
+    analysisKvRow('Years raised', formatSustainYears(metrics.yearsDividendRaised), YEARS_RAISED_TOOLTIP, raised.label),
+    analysisKvRow('5y CAGR', formatCagr(metrics.dividendCagr5y), CAGR_TOOLTIP, cagrStatus),
+  ].join('');
+  return (
+    `<div class="detail-summary">` +
+    `<p class="detail-reason" id="analysis-reason">${esc(live.reason || '')}</p>` +
+    `<p class="detail-line" id="analysis-yield-line">${comparisonLineHTML(live.yieldLine, 'yield', live)}</p>` +
+    `<p class="detail-line" id="analysis-pe-line">${comparisonLineHTML(live.peLine, 'pe', live)}</p>` +
+    `</div>` +
+    `<div class="detail-sections">` +
+    `<section class="detail-section"><h3>Valuation</h3><dl class="kv-list">${valuation}</dl></section>` +
+    `<section class="detail-section"><h3>Dividend</h3><dl class="kv-list">${dividend}</dl></section>` +
+    `</div>` +
+    (sectorNote ? `<p class="sector-note-line">${esc(sectorNote)}</p>` : '')
+  );
+}
+
 function renderResults(data) {
   const live = liveScores(data);
   const scores = { ...(data.scores || {}), ...live, sectorNote: data.scores?.sectorNote };
   currentRec = scores.overallRecommendation;
   const {
     companyName, ticker, currentPrice, currency, sector,
-    metrics, dividendInfo, priceHistory, dividendTrend,
+    metrics, dividendInfo, priceHistory,
   } = data;
 
   const priceStr  = currentPrice != null
     ? new Intl.NumberFormat('en-US', { minimumFractionDigits: 2, maximumFractionDigits: 2 }).format(currentPrice)
     : '—';
-  const showTrend = dividendInfo.paysDividends && dividendTrend;
-
-  const divTooltip = 'Dividend trend shows whether the company has been growing, maintaining or cutting its dividend over the last 3 years. The historical comparison shows if the current yield is high or low relative to its own past.';
-
-  const where = analysisSectorIndustry(data);
-  const excludedRatios = ratiosExcludedFromScore(where.sector, where.industry);
-  const metricsHTML = METRICS.map(({ key, label, scoreKey, fmt, tooltip }) => {
-    const val  = metrics[key];
-    const sv   = scores[scoreKey];
-    const cfg  = (SCORE_CFG[scoreKey] || {})[sv] || { label: sv, cls: 's-gray' };
-    const isNA = sv === 'not_applicable';
-    const displayVal = isNA ? 'N/A' : (val != null ? fmt(val) : '—');
-    const valCls     = (isNA || val == null) ? ' na' : '';
-    if (excludedRatios.includes(key)) {
-      const shown = val != null ? fmt(val) : '—';
-      return (
-        `<div class="metric-card metric-unused">` +
-        `<span class="info-icon" data-tooltip="${esc(ratioUnusedTooltip(key))}">ⓘ</span>` +
-        `<div class="m-label">${label}</div>` +
-        `<div class="m-value na">${shown}</div>` +
-        `<span class="score-badge s-gray">Not used</span>` +
-        `</div>`
-      );
-    }
-
-    if (key === 'dividendYield') {
-      let trendHTML = '';
-      if (showTrend) {
-        const dt = DIVIDEND_MINI_TREND[dividendTrend] || DIVIDEND_MINI_TREND.insufficient_data;
-        trendHTML = `<div class="div-trend-plain" style="color:${dt.color}">${dt.text}</div>`;
-      }
-      const trailing = metrics.trailingDividendYield;
-      return (
-        `<div class="yield-slot">` +
-        `<div class="yield-pair">` +
-        `<div class="mini-card">` +
-        `<span class="info-icon" data-tooltip="${esc(YIELD_FORWARD_TOOLTIP)}">ⓘ</span>` +
-        `<div class="m-label">Forward Yield</div>` +
-        `<div class="m-value${valCls}">${displayVal}</div>` +
-        `<span class="score-badge ${cfg.cls}" data-score-key="${scoreKey}">${cfg.label}</span>` +
-        `</div>` +
-        `<div class="mini-card">` +
-        `<span class="info-icon" data-tooltip="${esc(YIELD_TRAILING_TOOLTIP)}">ⓘ</span>` +
-        `<div class="m-label">Trailing 12M Yield</div>` +
-        `<div class="m-value${trailing == null ? ' na' : ''}">${formatYieldPct(trailing)}</div>` +
-        `</div>` +
-        `</div>` +
-        yieldGapHTML(metrics.yieldComparison) +
-        `<div class="mini-card">` +
-        `<span class="info-icon" data-tooltip="${esc(divTooltip)}">ⓘ</span>` +
-        `<div class="m-label">DIVIDEND</div>` +
-        trendHTML +
-        `<div id="historical-yield-context"></div>` +
-        `</div>` +
-        `</div>`
-      );
-    }
-
-    return (
-      `<div class="metric-card">` +
-      `<span class="info-icon" data-tooltip="${esc(tooltip)}">ⓘ</span>` +
-      `<div class="m-label">${label}</div>` +
-      `<div class="m-value${valCls}">${displayVal}</div>` +
-      `<span class="score-badge ${cfg.cls}" data-score-key="${scoreKey}">${cfg.label}</span>` +
-      `</div>`
-    );
-  }).join('');
 
   const rec          = REC_CFG[scores.overallRecommendation] || REC_CFG.insufficient_data;
-  const recSummary   = buildRecSummary(scores, where.sector, where.industry);
-  const sustainFacts = sustainabilityFacts(sustainabilityInput(data));
-  const sustainLine  = sustainFacts.warning
-    ? `<div class="sustain-warn-line">⚠ ${esc(sustainabilityWarningText(sustainFacts))}</div>`
-    : '';
   const inList       = isInWatchlist(ticker);
-  const sectorNote   = scores.sectorNote;
-  const sectorBanner = sectorNote
-    ? `<div class="sector-note-banner">ℹ️ Sector note: ${esc(sectorNote)}</div>`
-    : '';
   const wlItem   = getWatchlist().find(i => i.symbol === ticker);
   const noteHTML = (inList && wlItem?.notes)
     ? `<div class="analyze-note-block">` +
@@ -1880,13 +1878,7 @@ function renderResults(data) {
     `<details class="see-details">` +
     `<summary>See details</summary>` +
     `<div class="see-details-body">` +
-    `<p class="detail-reason" id="analysis-reason">${esc(scores.reason || recSummary)}</p>` +
-    `<p class="detail-line" id="analysis-yield-line">${esc(scores.yieldLine || '')}</p>` +
-    `<p class="detail-line" id="analysis-pe-line">${esc(scores.peLine || '')}</p>` +
-    sustainLine +
-    sectorBanner +
-    `<div class="metrics-grid">${metricsHTML}</div>` +
-    sustainabilitySectionHTML(metrics) +
+    analysisDetailsHTML(data, scores) +
     `</div></details>` +
 
     `<div class="chart-card">` +

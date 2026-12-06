@@ -5,7 +5,7 @@ Run: python tests/test_ratio_display.py
 Banks follow sectorProfile (bank, savings, mortgage, credit). Operating
 insurers follow isOperatingInsurer. Insurance brokers keep both ratios.
 The score itself is unchanged: a bank Price/Book can still be "buy"
-internally, and the page greys the figure instead of treating it as a signal.
+internally, and the stock view mutes the figure instead of treating it as a signal.
 """
 import json
 import subprocess
@@ -53,7 +53,7 @@ process.stdout.write(JSON.stringify({
   bankDebt: bankBook.debtScore,
   bankProfile: bankBook.sectorProfile,
   watchlistCallsHelper: app.includes("function ratioCellHTML") && app.includes("ratiosExcludedFromScore"),
-  analysisGreys: app.includes("metric-unused") && app.includes("ratiosExcludedFromScore"),
+  analysisGreys: app.includes("kv-unused") && app.includes("ratiosExcludedFromScore"),
 }));
 """
     proc = subprocess.run(
@@ -74,7 +74,7 @@ process.stdout.write(JSON.stringify({
 def test_sector_hiding():
     result = _excluded()
     assert result["excluded"] == [expected for _name, _sector, _industry, expected in CASES]
-    # Greying the card does not retune the bank book or debt score.
+    # Muting the row does not retune the bank book or debt score.
     assert result["bankProfile"] == "bank"
     assert result["bankBook"] == "buy"
     assert result["bankDebt"] == "safe"

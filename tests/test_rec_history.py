@@ -233,6 +233,8 @@ const storedStates = hist.recommendationKeyMetrics({
 const countsFn = body("recommendationCountsHTML(items)");
 const changeFn = body("recommendationChangeHTML(symbol)");
 const detailsFn = body("watchlistDetailsHTML(item, scored)");
+const stockDetails = body("analysisDetailsHTML(data, scores)");
+const kvRow = body("analysisKvRow(label, value, tooltip, status, unused)");
 
 const thresholds = body("onThresholdsChanged()");
 const refresh = body("applyWatchlistRefresh(symbol, data)");
@@ -295,8 +297,15 @@ process.stdout.write(JSON.stringify({
   tableHasPe: table.includes(">P/E "),
   tableHasDetails: table.includes("watchlistDetailsHTML"),
   tableHasRatioHelper: table.includes("ratioCellHTML"),
-  analysisHasTrailing: analysis.includes("Trailing 12M Yield"),
-  analysisGreys: analysis.includes("metric-unused"),
+  analysisHasTrailing: stockDetails.includes("Trailing 12M yield"),
+  analysisGreys: stockDetails.includes("ratiosExcludedFromScore") && kvRow.includes("kv-unused"),
+  analysisHasSections: stockDetails.includes(">Valuation<") && stockDetails.includes(">Dividend<"),
+  analysisKeepsDots: stockDetails.includes("comparisonLineHTML"),
+  analysisDropsForwardCard: !stockDetails.includes("Forward Yield"),
+  analysisDropsThreeYear: !stockDetails.includes("3yr") && !stockDetails.includes("historical-yield-context"),
+  analysisDropsBanner: !stockDetails.includes("sector-note-banner") && !stockDetails.includes("sustain-warn-line"),
+  tableDropsAnalyze: !table.includes("table-btn-analyze"),
+  tableBuys: table.includes(">Buy<") && table.includes("openPurchaseFromList"),
 }));
 """
     proc = subprocess.run(
@@ -396,6 +405,13 @@ def test_history_rules():
     assert result["tableHasRatioHelper"] is False
     assert result["analysisHasTrailing"] is True
     assert result["analysisGreys"] is True
+    assert result["analysisHasSections"] is True
+    assert result["analysisKeepsDots"] is True
+    assert result["analysisDropsForwardCard"] is True
+    assert result["analysisDropsThreeYear"] is True
+    assert result["analysisDropsBanner"] is True
+    assert result["tableDropsAnalyze"] is True
+    assert result["tableBuys"] is True
 
 
 if __name__ == "__main__":
