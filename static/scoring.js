@@ -13,7 +13,7 @@
 const DEFAULT_YIELD_FLOOR = 4;
 const DEFAULT_GROWER_FLOOR = 3;
 const DEFAULT_BAND_PERCENT = 10;
-const DEFAULT_AVERAGE_YEARS = 5;
+const DEFAULT_AVERAGE_YEARS = 10;
 const DEFAULT_CUT_LOOKBACK_YEARS = 5;
 const MIN_PE_HISTORY_YEARS = 3;
 const HISTORY_SAMPLE_DECIMALS = 4;
@@ -255,11 +255,17 @@ function averageYieldSamples(samples, asOf, years) {
     kept.push(value);
   }
   if (!kept.length) return { average: null, monthsUsed: 0 };
-  const sum = kept.reduce((total, value) => total + value, 0);
   return {
-    average: displayedNumber(sum / kept.length, HISTORY_SAMPLE_DECIMALS),
+    average: displayedNumber(medianOf(kept), HISTORY_SAMPLE_DECIMALS),
     monthsUsed: kept.length,
   };
+}
+
+function medianOf(values) {
+  const ordered = values.slice().sort((a, b) => a - b);
+  const mid = Math.floor(ordered.length / 2);
+  if (ordered.length % 2 === 1) return ordered[mid];
+  return (ordered[mid - 1] + ordered[mid]) / 2;
 }
 
 function averagePePoints(points, asOf, years) {
@@ -277,9 +283,8 @@ function averagePePoints(points, asOf, years) {
   }
   const values = Object.keys(byYear).map(year => byYear[year][1]);
   if (!values.length) return { average: null, yearsUsed: 0 };
-  const sum = values.reduce((total, value) => total + value, 0);
   return {
-    average: displayedNumber(sum / values.length, HISTORY_SAMPLE_DECIMALS),
+    average: displayedNumber(medianOf(values), HISTORY_SAMPLE_DECIMALS),
     yearsUsed: values.length,
   };
 }
@@ -332,7 +337,7 @@ function yieldComparisonLine(current, average, state, years, short, pays) {
   if (short || average == null) return 'Yield ' + text + ' · not enough history (' + state + ')';
   const avg = displayedNumber(average, YIELD_DISPLAY_DECIMALS);
   const avgText = avg == null ? '—' : avg.toFixed(2) + '%';
-  return 'Yield ' + text + ' · ' + years + 'y avg ' + avgText + ' (' + state + ')';
+  return 'Yield ' + text + ' · ' + years + 'y median ' + avgText + ' (' + state + ')';
 }
 
 function peComparisonLine(current, average, state, years, yearsUsed, epsStatus) {
@@ -343,39 +348,39 @@ function peComparisonLine(current, average, state, years, yearsUsed, epsStatus) 
     return 'P/E ' + shown.toFixed(1) + ' · not enough history (near)';
   }
   const avg = displayedNumber(average, PER_DISPLAY_DECIMALS);
-  return 'P/E ' + shown.toFixed(1) + ' · ' + years + 'y avg ' + avg.toFixed(1) + ' (' + state + ')';
+  return 'P/E ' + shown.toFixed(1) + ' · ' + years + 'y median ' + avg.toFixed(1) + ' (' + state + ')';
 }
 
 function valuationReason(yieldState, peState, epsStatus, peShort) {
-  if (yieldState === 'better' && peState === 'better') return 'Yield above its average and P/E below it';
-  if (yieldState === 'better' && peState === 'near' && !peShort) return 'Yield above its average';
-  if (yieldState === 'near' && peState === 'better') return 'P/E below its average';
+  if (yieldState === 'better' && peState === 'better') return 'Yield above its median and P/E below it';
+  if (yieldState === 'better' && peState === 'near' && !peShort) return 'Yield above its median';
+  if (yieldState === 'near' && peState === 'better') return 'P/E below its median';
   if (yieldState === 'better' && peState === 'worse' && epsStatus === 'negative') {
-    return 'Yield above its average but earnings are negative';
+    return 'Yield above its median but earnings are negative';
   }
   if (yieldState === 'better' && peState === 'worse' && epsStatus === 'missing') {
-    return 'Yield above its average but P/E is unavailable';
+    return 'Yield above its median but P/E is unavailable';
   }
-  if (yieldState === 'better' && peState === 'worse') return 'Yield above its average but P/E above it';
-  if (yieldState === 'worse' && peState === 'better') return 'P/E below its average but yield below it';
-  if (yieldState === 'near' && peState === 'near' && peShort) return 'Yield near its average and P/E not enough history';
-  if (yieldState === 'near' && peState === 'near') return 'Yield and P/E are near their averages';
-  if (yieldState === 'better' && peShort) return 'Yield above its average';
-  if (yieldState === 'worse' && peShort) return 'Yield below its average';
-  if (yieldState === 'worse' && peState === 'near' && !peShort && epsStatus === 'ok') return 'Yield below its average';
+  if (yieldState === 'better' && peState === 'worse') return 'Yield above its median but P/E above it';
+  if (yieldState === 'worse' && peState === 'better') return 'P/E below its median but yield below it';
+  if (yieldState === 'near' && peState === 'near' && peShort) return 'Yield near its median and P/E not enough history';
+  if (yieldState === 'near' && peState === 'near') return 'Yield and P/E are near their medians';
+  if (yieldState === 'better' && peShort) return 'Yield above its median';
+  if (yieldState === 'worse' && peShort) return 'Yield below its median';
+  if (yieldState === 'worse' && peState === 'near' && !peShort && epsStatus === 'ok') return 'Yield below its median';
   if (yieldState === 'near' && peState === 'worse' && epsStatus === 'negative') return 'Earnings are negative';
   if (yieldState === 'near' && peState === 'worse' && epsStatus === 'missing') return 'P/E is unavailable';
-  if (yieldState === 'near' && peState === 'worse') return 'P/E above its average';
+  if (yieldState === 'near' && peState === 'worse') return 'P/E above its median';
   if (yieldState === 'worse' && peState === 'worse' && epsStatus === 'negative') {
-    return 'Yield below its average and earnings are negative';
+    return 'Yield below its median and earnings are negative';
   }
   if (yieldState === 'worse' && peState === 'worse' && epsStatus === 'missing') {
-    return 'Yield below its average and P/E is unavailable';
+    return 'Yield below its median and P/E is unavailable';
   }
-  if (yieldState === 'worse' && peState === 'worse') return 'Yield below its average and P/E above it';
-  if (yieldState === 'worse' && epsStatus === 'negative') return 'Yield below its average and earnings are negative';
-  if (yieldState === 'worse' && epsStatus === 'missing') return 'Yield below its average and P/E is unavailable';
-  return 'Yield and P/E are mixed versus their averages';
+  if (yieldState === 'worse' && peState === 'worse') return 'Yield below its median and P/E above it';
+  if (yieldState === 'worse' && epsStatus === 'negative') return 'Yield below its median and earnings are negative';
+  if (yieldState === 'worse' && epsStatus === 'missing') return 'Yield below its median and P/E is unavailable';
+  return 'Yield and P/E are mixed versus their medians';
 }
 
 function scoreMetrics(input) {
@@ -518,6 +523,9 @@ function scoreMetrics(input) {
     peLine: peComparisonLine(per, peAverage, peState, settings.averageYears, yearsUsed, epsStatus),
     yieldState,
     peState,
+    yieldShort,
+    peShort,
+    averageYears: settings.averageYears,
     yieldAverage: yieldAverage == null ? null : displayedNumber(yieldAverage, HISTORY_SAMPLE_DECIMALS),
     peAverage: peAverage == null ? null : displayedNumber(peAverage, HISTORY_SAMPLE_DECIMALS),
     peYearsUsed: yearsUsed,

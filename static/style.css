@@ -873,6 +873,48 @@ body.has-results .results-state { display: block; }
   color: var(--text-primary);
   margin: 2px 0;
 }
+.cmp-figures {
+  display: flex;
+  gap: 28px;
+  margin: 4px 0 14px;
+  flex-wrap: wrap;
+}
+.cmp-figure { min-width: 0; }
+.cmp-caption {
+  display: block;
+  font-size: 12px;
+  font-weight: 600;
+  letter-spacing: 0.04em;
+  text-transform: uppercase;
+  color: var(--text-secondary);
+  margin-bottom: 2px;
+}
+.cmp-num {
+  font-size: 28px;
+  font-weight: 700;
+  color: var(--text-primary);
+  line-height: 1.2;
+}
+.hist-dot {
+  display: inline-block;
+  width: 9px;
+  height: 9px;
+  margin-left: 8px;
+  border-radius: 50%;
+  vertical-align: middle;
+  border: 2px solid transparent;
+  box-sizing: border-box;
+}
+.hist-dot-better { background: var(--green); border-color: var(--green); }
+.hist-dot-near { background: var(--text-muted); border-color: var(--text-muted); }
+.hist-dot-worse { background: var(--red); border-color: var(--red); }
+.hist-dot-short { background: transparent; border-color: var(--text-secondary); }
+.detail-reason, .detail-line {
+  margin: 0 0 6px;
+  color: var(--text-secondary);
+  font-size: 14px;
+  line-height: 1.4;
+}
 .cmp-state-better { color: var(--green); }
 .cmp-state-worse { color: var(--red); }
 .cmp-state-near, .cmp-state-none { color: var(--text-primary); }
