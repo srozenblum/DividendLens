@@ -205,8 +205,16 @@ function getMaxPer() {
   return 15;
 }
 
-function getCurrencySymbol() {
-  return localStorage.getItem('dlCurrency') || '€';
+const BASE_CURRENCIES = ['EUR', 'AUD', 'USD', 'GBP'];
+
+function getBaseCurrency() {
+  const stored = String(localStorage.getItem('dlBaseCurrency') || '').toUpperCase();
+  if (BASE_CURRENCIES.includes(stored)) return stored;
+  const legacy = localStorage.getItem('dlCurrency');
+  if (legacy === '$') return 'USD';
+  if (legacy === '£') return 'GBP';
+  if (legacy === 'A$' || legacy === 'AUD') return 'AUD';
+  return 'EUR';
 }
 
 function getWithholdingTax() {
@@ -242,8 +250,7 @@ function initSettings() {
   const theme = localStorage.getItem('dlTheme') || 'dark';
   applyTheme(theme, false);
 
-  const currency = getCurrencySymbol();
-  updateCurrencyBtns(currency);
+  updateCurrencyBtns(getBaseCurrency());
 
   const taxInput = document.getElementById('withholding-tax-input');
   if (taxInput) {
@@ -326,17 +333,26 @@ function setTheme(theme) {
   applyTheme(theme);
 }
 
-function updateCurrencyBtns(sym) {
-  document.getElementById('currency-eur-btn')?.classList.toggle('active', sym === '€');
-  document.getElementById('currency-usd-btn')?.classList.toggle('active', sym === '$');
-  document.getElementById('currency-gbp-btn')?.classList.toggle('active', sym === '£');
+function updateCurrencyBtns(code) {
+  const base = BASE_CURRENCIES.includes(code) ? code : 'EUR';
+  for (const item of BASE_CURRENCIES) {
+    document.getElementById('currency-' + item.toLowerCase() + '-btn')?.classList.toggle('active', item === base);
+  }
 }
 
-function setCurrency(sym) {
-  localStorage.setItem('dlCurrency', sym);
-  updateCurrencyBtns(sym);
+function setBaseCurrency(code) {
+  const next = BASE_CURRENCIES.includes(code) ? code : 'EUR';
+  localStorage.setItem('dlBaseCurrency', next);
+  updateCurrencyBtns(next);
+  fxCache = { quote: '', rates: {}, missing: [] };
+  holdingFx = {};
+  portfolioIncomeLoaded = false;
+  _dividendsCache = null;
+  _dividendsTabCache = null;
   if (currentView === 'portfolio') renderPortfolio();
-  if (currentView === 'dividends') _renderDividendsTabContent();
+  if (currentView === 'dividends') renderDividendsView();
+  if (currentView === 'watchlist') renderWatchlistTable();
+  if (currentAnalysis) renderResults(currentAnalysis);
 }
 
 function onThresholdsChanged() {
@@ -762,7 +778,7 @@ function renderWatchlistTable() {
     const rowCls = recKey === 'fails_filter' ? ' table-row-clickable row-fails-filter' : ' table-row-clickable';
     return (
       `<tr class="${rowCls.trim()}" onclick="analyzeStock('${esc(item.symbol)}')">` +
-      `<td><span class="wl-ticker">${esc(item.symbol)}</span></td>` +
+      `<td><span class="wl-ticker">${esc(item.symbol)}</span>${watchlistPriceHTML(item)}</td>` +
       `<td class="rec-cell">${rb ? `<span class="rec-pill ${rb.cls}"${recKey === 'fails_filter' && reason ? ` data-tooltip="${esc(reason)}" aria-label="${esc(rb.label + '. ' + reason)}"` : ''}>${rb.label}</span>` : '—'}` +
       `${recommendationChangeHTML(item.symbol)}</td>` +
       `<td class="cmp-cell">${metricWithDotHTML(item.divYield == null ? '—' : formatYieldPct(item.divYield), 'yield', scored)}</td>` +
@@ -805,6 +821,7 @@ function renderWatchlistTable() {
     td.addEventListener('click', e => e.stopPropagation());
   });
   attachTooltipListeners();
+  scheduleFx(filtered.map(item => item && item.currency));
 }
 
 const SUMMARY_LABELS = {
@@ -1093,6 +1110,8 @@ function applyWatchlistRefresh(symbol, data) {
     name: data.companyName || item.name,
     sector: data.sector || item.sector || '',
     industry: data.industry || item.industry || '',
+    price: data.currentPrice != null ? data.currentPrice : (item.price ?? null),
+    currency: data.currency || item.currency || '',
     recommendation: live.overallRecommendation,
     divYield: inputs.divYield,
     trailingDivYield: inputs.trailingDivYield,
@@ -1821,10 +1840,6 @@ function renderResults(data) {
     metrics, dividendInfo, priceHistory,
   } = data;
 
-  const priceStr  = currentPrice != null
-    ? new Intl.NumberFormat('en-US', { minimumFractionDigits: 2, maximumFractionDigits: 2 }).format(currentPrice)
-    : '—';
-
   const rec          = REC_CFG[scores.overallRecommendation] || REC_CFG.insufficient_data;
   const inList       = isInWatchlist(ticker);
   const wlItem   = getWatchlist().find(i => i.symbol === ticker);
@@ -1855,7 +1870,7 @@ function renderResults(data) {
     (sector ? `<span class="sector-tag">${esc(sector)}</span>` : '') +
     `</div></div>` +
     `<div class="price-block">` +
-    `<div class="co-price">${esc(currency)} ${priceStr}</div>` +
+    `<div class="co-price">${priceBlockHTML(currentPrice, currency)}</div>` +
     `<div class="div-badge ${dividendInfo.paysDividends ? 'pays' : 'no-div'}">` +
     (dividendInfo.paysDividends ? '✓ Pays dividends' : '✗ No dividends') +
     `</div></div></div>` +
@@ -2105,13 +2120,25 @@ function marketPriceFor(symbol) {
   return Number.isFinite(price) && price > 0 ? price : null;
 }
 
-// The portfolio currency setting changes the symbol only. P&L uses that same
-// symbol, because the purchase price was stored in the quote's own units.
-function portfolioCurrencyCode() {
-  const symbol = getCurrencySymbol();
-  if (symbol === '$') return 'USD';
-  if (symbol === '£') return 'GBP';
-  return 'EUR';
+function quoteCurrencyFor(symbol, transactions) {
+  const quote = holdingQuotes[ledgerSymbolKey(symbol)];
+  const fromQuote = quote && quote.incomePlan && quote.incomePlan.currency;
+  if (fromQuote) return fromQuote;
+  const buy = (transactions || []).find(row => row && row.currency && !isSale(row));
+  return buy ? buy.currency : '';
+}
+
+function positionBaseCost(summary) {
+  const currency = quoteCurrencyFor(summary.symbol, summary.transactions);
+  return positionCostInBase(summary.transactions, holdingFx, getBaseCurrency(), currency);
+}
+
+function signedBaseText(amount, currency) {
+  if (amount == null || !Number.isFinite(Number(amount))) return 'n/a';
+  const body = formatAmount(Math.abs(amount), currency || null);
+  if (amount < 0) return '−' + body;
+  if (amount > 0) return '+' + body;
+  return body;
 }
 
 let purchaseDateSortDir = -1; // -1 desc, 1 asc
@@ -2189,8 +2216,17 @@ function renderPortfolioSummaryCards(portfolio) {
   if (!portfolio.length) { container.innerHTML = ''; return; }
 
   const open = positionSummaries(portfolio).filter(c => !c.closed);
-  const priced = open.filter(c => c.costKnown && c.remainingCost != null);
-  const totalInvested = priced.reduce((s, c) => s + c.remainingCost, 0);
+  const base = getBaseCurrency();
+  let invested = 0;
+  let investedKnown = false;
+  let investedComplete = true;
+  for (const row of open) {
+    if (!row.costKnown) continue;
+    const converted = positionBaseCost(row);
+    if (!converted.costKnown) { investedComplete = false; continue; }
+    invested += converted.remainingCost;
+    investedKnown = true;
+  }
   const companies     = open.length;
   const numPurchases  = portfolio.filter(p => !isSale(p)).length;
   const largest       = [...open].sort((a, b) => {
@@ -2200,9 +2236,7 @@ function renderPortfolioSummaryCards(portfolio) {
     return b.remainingShares - a.remainingShares;
   })[0];
 
-  const sym    = getCurrencySymbol();
-  const fmtEur = v => sym + v.toLocaleString('en-US', { minimumFractionDigits: 2, maximumFractionDigits: 2 });
-  const investedText = priced.length ? fmtEur(totalInvested) : 'n/a';
+  const investedText = investedKnown && investedComplete ? formatAmount(invested, base) : 'n/a';
 
   const cards = [
     { label: 'Total Invested',              value: investedText,                         id: null,                  accent: false },
@@ -2301,8 +2335,6 @@ function renderPortfolioPurchasesTable(portfolio) {
   }
 
   const sortIcon = purchaseDateSortDir === -1 ? '↓' : '↑';
-  const sym      = getCurrencySymbol();
-  const fmtEur   = v => sym + v.toLocaleString('en-US', { minimumFractionDigits: 2, maximumFractionDigits: 2 });
 
   const headerHTML =
     `<div class="section-title-row">` +
@@ -2316,8 +2348,8 @@ function renderPortfolioPurchasesTable(portfolio) {
   } else {
     const rows = sorted.map(p => {
       const sale = isSale(p);
-      const amount = sale ? '—' : formatLedgerMoney(p.amountEUR, fmtEur);
-      const price  = sale ? '—' : formatLedgerMoney(p.pricePerShare, fmtEur);
+      const amount = sale ? '—' : formatLedgerMoney(p.amountEUR, v => formatAmount(v, p.currency || null));
+      const price  = sale ? '—' : formatLedgerMoney(p.pricePerShare, v => formatAmount(v, p.currency || null));
       const shares = sale
         ? `<span class="tx-sell">Sell</span>−${Number(p.shares).toFixed(4)}`
         : (p.exactSharesProvided
@@ -2342,7 +2374,7 @@ function renderPortfolioPurchasesTable(portfolio) {
       `<thead><tr>` +
       `<th class="sortable" onclick="togglePurchaseDateSort()">Date <span class="sort-indicator active">${sortIcon}</span></th>` +
       `<th>Ticker</th><th>Company</th><th>Sector</th>` +
-      `<th>Amount (${getCurrencySymbol()})</th><th>Price/Share</th><th>Shares</th><th>Actions</th>` +
+      `<th>Amount</th><th>Price/Share</th><th>Shares</th><th>Actions</th>` +
       `</tr></thead>` +
       `<tbody>${rows}</tbody>` +
       `</table></div>`;
@@ -2397,8 +2429,7 @@ function renderPortfolioCompanySummary(portfolio) {
     sorted = sorted.filter(c => c.sector === portfolioSectorFilter);
   }
 
-  const sym    = getCurrencySymbol();
-  const fmtEur = v => sym + v.toLocaleString('en-US', { minimumFractionDigits: 2, maximumFractionDigits: 2 });
+  const base = getBaseCurrency();
 
   const headerHTML =
     `<div class="section-title-row">` +
@@ -2417,16 +2448,28 @@ function renderPortfolioCompanySummary(portfolio) {
 
   const rows = sorted.map(c => {
     const price = marketPriceFor(c.symbol);
-    const pnl = formatPositionPnl(c.avgPrice, c.remainingShares, price, portfolioCurrencyCode());
+    const currency = quoteCurrencyFor(c.symbol, c.transactions);
+    const converted = positionBaseCost(c);
+    const rate = fxForCurrency(currency, holdingFx[currency], base);
+    let pnl = 'n/a';
+    if (converted.costKnown && price != null && rate != null) {
+      pnl = signedBaseText(price * c.remainingShares * rate - converted.remainingCost, base);
+    } else {
+      pnl = formatPositionPnl(c.avgPrice, c.remainingShares, price, currency || null);
+    }
     const pnlClass = pnl.startsWith('+') ? 'pnl-pos' : (pnl.startsWith('−') || pnl.startsWith('-') ? 'pnl-neg' : '');
+    const invested = converted.costKnown
+      ? formatAmount(converted.remainingCost, base)
+      : (c.costKnown ? formatAmount(c.remainingCost, currency || null) : 'n/a');
+    const avg = c.costKnown ? formatAmount(c.avgPrice, currency || null) : 'n/a';
     return (
       `<tr class="table-row-clickable" onclick="analyzeStock('${esc(c.symbol)}')">` +
       `<td class="td-ticker-portfolio"><span class="wl-ticker">${esc(c.symbol)}<span class="ticker-goto-icon">↗</span></span></td>` +
       `<td class="td-company">${esc(c.companyName)}</td>` +
       `<td>${esc(c.sector)}</td>` +
-      `<td>${c.costKnown ? fmtEur(c.remainingCost) : 'n/a'}</td>` +
+      `<td>${invested}</td>` +
       `<td>${c.purchases}</td>` +
-      `<td>${c.costKnown ? fmtEur(c.avgPrice) : 'n/a'}</td>` +
+      `<td>${avg}</td>` +
       `<td class="${pnlClass}">${esc(pnl)}</td>` +
       `<td>${c.remainingShares.toFixed(2)}</td>` +
       `<td><button class="table-btn-sell" onclick="event.stopPropagation();openSellModal('${esc(c.symbol)}')">Sell</button></td>` +
@@ -2439,7 +2482,7 @@ function renderPortfolioCompanySummary(portfolio) {
     `<div class="table-wrap"><table class="data-table">` +
     `<thead><tr>` +
     `<th>Ticker</th><th>Company</th><th>Sector</th>` +
-    `<th>Total Invested (${getCurrencySymbol()})</th><th>Purchases</th><th>Avg. Price/Share</th><th>P&amp;L</th><th>Total Shares</th><th></th>` +
+    `<th>Total Invested (${esc(base)})</th><th>Purchases</th><th>Avg. Price/Share</th><th>P&amp;L</th><th>Total Shares</th><th></th>` +
     `</tr></thead>` +
     `<tbody>${rows}</tbody>` +
     `</table></div>`;
@@ -2512,6 +2555,7 @@ function dividendCashDate(pmt) {
 }
 
 function rollupDividendMoney(rows, fxRates, zeroCurrency) {
+  const base = getBaseCurrency();
   const byCurrency = {};
   for (const row of rows) {
     const code = row.currency || 'USD';
@@ -2520,7 +2564,7 @@ function rollupDividendMoney(rows, fxRates, zeroCurrency) {
     byCurrency[code].net += row.net;
   }
   const codes = Object.keys(byCurrency);
-  const emptyCode = zeroCurrency || 'USD';
+  const emptyCode = zeroCurrency || base;
   if (!codes.length) {
     return {
       text: formatAmount(0, emptyCode),
@@ -2530,8 +2574,7 @@ function rollupDividendMoney(rows, fxRates, zeroCurrency) {
       currency: emptyCode,
     };
   }
-  if (codes.length === 1) {
-    const code = codes[0];
+  const nativeOnly = (code) => {
     const gross = byCurrency[code].gross;
     const net = byCurrency[code].net;
     return {
@@ -2541,14 +2584,16 @@ function rollupDividendMoney(rows, fxRates, zeroCurrency) {
       mode: 'native',
       currency: code,
     };
-  }
-  let netAud = 0;
-  let grossAud = 0;
+  };
+  if (codes.length === 1 && !needsFx(codes[0], base)) return nativeOnly(codes[0]);
+  let netBase = 0;
+  let grossBase = 0;
   for (const code of codes) {
-    const rate = fxForCurrency(code, fxRates && fxRates[code]);
+    const rate = fxForCurrency(code, fxRates && fxRates[code], base);
     const net = convertMoney(byCurrency[code].net, rate);
     const gross = convertMoney(byCurrency[code].gross, rate);
     if (net == null || gross == null) {
+      if (codes.length === 1) return nativeOnly(codes[0]);
       return {
         text: codes.map(item => formatAmount(byCurrency[item].net, item)).join(' · '),
         grossText: codes.map(item => formatAmount(byCurrency[item].gross, item)).join(' · '),
@@ -2556,15 +2601,15 @@ function rollupDividendMoney(rows, fxRates, zeroCurrency) {
         mode: 'split',
       };
     }
-    netAud += net;
-    grossAud += gross;
+    netBase += net;
+    grossBase += gross;
   }
   return {
-    text: formatAmount(netAud, 'AUD'),
-    grossText: formatAmount(grossAud, 'AUD'),
-    taxText: formatAmount(grossAud - netAud, 'AUD'),
-    mode: 'aud',
-    currency: 'AUD',
+    text: formatAmount(netBase, base),
+    grossText: formatAmount(grossBase, base),
+    taxText: formatAmount(grossBase - netBase, base),
+    mode: 'base',
+    currency: base,
   };
 }
 
@@ -2577,7 +2622,7 @@ function dividendMoneyTotals(payments, fxRates) {
   const received = withNet.filter(pmt => pmt.status !== 'pending');
   const pending = withNet.filter(pmt => pmt.status === 'pending');
   const currencies = [...new Set(withNet.map(pmt => pmt.currency).filter(Boolean))];
-  const zeroCurrency = currencies.length === 1 ? currencies[0] : 'AUD';
+  const zeroCurrency = currencies.length === 1 ? currencies[0] : getBaseCurrency();
   return {
     received: rollupDividendMoney(received, fxRates, zeroCurrency),
     pending: rollupDividendMoney(pending, fxRates, zeroCurrency),
@@ -2590,15 +2635,89 @@ function dividendMoneyTotals(payments, fxRates) {
 
 async function fetchFxRates(currencies) {
   const codes = [...new Set((currencies || []).map(code => String(code || '').trim()).filter(Boolean))];
-  if (codes.length < 2) return {};
+  if (!codes.length) return {};
   try {
-    const res = await fetch('/api/fx?currencies=' + encodeURIComponent(codes.join(',')));
+    const base = getBaseCurrency();
+    const res = await fetch('/api/fx?currencies=' + encodeURIComponent(codes.join(',')) + '&quote=' + encodeURIComponent(base));
     if (!res.ok) throw new Error('fx');
     const payload = await res.json();
     return payload && payload.rates ? payload.rates : {};
   } catch (_) {
     return {};
   }
+}
+
+function needsFx(currency, base) {
+  const src = majorCurrency(currency || '');
+  const dst = majorCurrency(base || getBaseCurrency());
+  if (!src.major) return false;
+  return src.major !== dst.major;
+}
+
+function scheduleFx(currencies) {
+  const base = getBaseCurrency();
+  if (fxCache.quote !== base) fxCache = { quote: base, rates: {}, missing: [] };
+  const needed = [];
+  for (const raw of currencies || []) {
+    const code = String(raw || '').trim();
+    if (!code || !needsFx(code, base)) continue;
+    if (code in fxCache.rates || fxCache.missing.includes(code) || needed.includes(code)) continue;
+    needed.push(code);
+  }
+  if (!needed.length || fxInflight) return;
+  const requested = base;
+  fxInflight = fetchFxRates(needed).then(rates => {
+    fxInflight = null;
+    if (getBaseCurrency() !== requested) return;
+    if (fxCache.quote !== requested) fxCache = { quote: requested, rates: {}, missing: [] };
+    for (const code of needed) {
+      const rate = Number(rates && rates[code]);
+      if (Number.isFinite(rate) && rate > 0) fxCache.rates[code] = rate;
+      else if (!fxCache.missing.includes(code)) fxCache.missing.push(code);
+    }
+    if (currentView === 'watchlist' && !document.querySelector('.note-textarea')) renderWatchlistTable();
+    if (currentAnalysis) {
+      const slot = document.getElementById('analysis-price-base');
+      if (slot) slot.innerHTML = priceApproxHTML(currentAnalysis.currentPrice, currentAnalysis.currency);
+    }
+  }).catch(() => { fxInflight = null; });
+}
+
+function cachedFxRate(currency) {
+  const base = getBaseCurrency();
+  if (fxCache.quote !== base) return fxForCurrency(currency, null, base);
+  return fxForCurrency(currency, fxCache.rates[currency], base);
+}
+
+function showPriceApprox(currency, base) {
+  const src = majorCurrency(currency || '');
+  const dst = majorCurrency(base || getBaseCurrency());
+  if (!src.major) return false;
+  if (src.major !== dst.major) return true;
+  return src.scale !== 1 || dst.scale !== 1;
+}
+
+function priceApproxHTML(amount, currency) {
+  const value = Number(amount);
+  if (!Number.isFinite(value)) return '';
+  if (!showPriceApprox(currency, getBaseCurrency())) return '';
+  const rate = cachedFxRate(currency);
+  const converted = convertMoney(value, rate);
+  if (converted == null) return '';
+  return `<span class="price-base">≈ ${esc(formatAmount(converted, getBaseCurrency()))}</span>`;
+}
+
+function priceBlockHTML(amount, currency) {
+  const value = Number(amount);
+  const native = Number.isFinite(value) ? formatAmount(value, currency || null) : '—';
+  scheduleFx(currency ? [currency] : []);
+  return `<span class="native-price">${esc(native)}</span><span id="analysis-price-base">${priceApproxHTML(amount, currency)}</span>`;
+}
+
+function watchlistPriceHTML(item) {
+  if (!item || item.price == null || !Number.isFinite(Number(item.price))) return '';
+  const approx = priceApproxHTML(item.price, item.currency);
+  return `<div class="wl-price"><span class="native-price">${esc(formatAmount(Number(item.price), item.currency || null))}</span>${approx}</div>`;
 }
 
 async function fetchDividendsReceived(portfolio) {
@@ -2743,8 +2862,9 @@ function _renderDivSummaryCards(filtered, fxRates) {
 }
 
 function _chartAmount(pmt, fxRates, singleCurrency) {
-  if (singleCurrency) return pmt.net;
-  const rate = fxForCurrency(pmt.currency, fxRates && fxRates[pmt.currency]);
+  const base = getBaseCurrency();
+  if (singleCurrency && !needsFx(singleCurrency, base)) return pmt.net;
+  const rate = fxForCurrency(pmt.currency, fxRates && fxRates[pmt.currency], base);
   return convertMoney(pmt.net, rate);
 }
 
@@ -2757,6 +2877,7 @@ function _renderDivAnnualChart(allPayments, fxRates) {
 
   const currencies = [...new Set(received.map(pmt => pmt.currency).filter(Boolean))];
   const singleCurrency = currencies.length === 1 ? currencies[0] : null;
+  const base = getBaseCurrency();
   const yearTotals = {};
   let missingFx = false;
   for (const pmt of received) {
@@ -2768,12 +2889,12 @@ function _renderDivAnnualChart(allPayments, fxRates) {
   }
   if (missingFx) { chartCard.style.display = 'none'; return; }
   chartCard.style.display = 'block';
-  const chartCurrency = singleCurrency || 'AUD';
+  const chartCurrency = singleCurrency && !needsFx(singleCurrency, base) ? singleCurrency : base;
   const title = chartCard.querySelector('.chart-title');
   if (title) {
-    title.textContent = singleCurrency
+    title.textContent = chartCurrency === (singleCurrency || '')
       ? 'Net Dividends Received per Year'
-      : 'Net Dividends Received per Year (AUD)';
+      : 'Net Dividends Received per Year (' + chartCurrency + ')';
   }
 
   const years  = Object.keys(yearTotals).sort();
@@ -2999,22 +3120,24 @@ async function submitAddPurchase() {
     let rawSector   = modalSelectedStock.sector   || '';
     let rawIndustry = modalSelectedStock.industry || '';
     let companyName = modalSelectedStock.companyName || sym;
+    let quoteCurrency = '';
     let purchaseDate = dateVal;
     let pricePerShare;
     let shares;
     let exactSharesProvided;
 
+    const takeQuote = (payload) => {
+      if (!payload) return;
+      rawSector = payload.sector || rawSector;
+      rawIndustry = payload.industry || rawIndustry;
+      if (payload.companyName && (!companyName || companyName === sym)) companyName = payload.companyName;
+      if (payload.currency) quoteCurrency = payload.currency;
+    };
+
     if (exactShares !== null) {
       // User provided exact shares — back-calculate price, skip historical price fetch
       const analyzeRes = await fetch(`/api/analyze/${encodeURIComponent(sym)}`);
-      if (analyzeRes.ok) {
-        const analyzeData = await analyzeRes.json();
-        rawSector   = analyzeData.sector   || rawSector;
-        rawIndustry = analyzeData.industry || rawIndustry;
-        if (analyzeData.companyName && (!companyName || companyName === sym)) {
-          companyName = analyzeData.companyName;
-        }
-      }
+      if (analyzeRes.ok) takeQuote(await analyzeRes.json());
       shares             = exactShares;
       pricePerShare      = amountVal / exactShares;
       exactSharesProvided = true;
@@ -3026,18 +3149,25 @@ async function submitAddPurchase() {
       if (!priceRes.ok) throw new Error('Could not fetch price data for that date.');
       const priceData = await priceRes.json();
       if (!priceData.price || priceData.price <= 0) throw new Error('Invalid price received.');
-      if (analyzeRes.ok) {
-        const analyzeData = await analyzeRes.json();
-        rawSector   = analyzeData.sector   || rawSector;
-        rawIndustry = analyzeData.industry || rawIndustry;
-        if (analyzeData.companyName && (!companyName || companyName === sym)) {
-          companyName = analyzeData.companyName;
-        }
-      }
+      if (analyzeRes.ok) takeQuote(await analyzeRes.json());
       purchaseDate        = priceData.date || dateVal;
       pricePerShare       = priceData.price;
       shares              = amountVal / priceData.price;
       exactSharesProvided = false;
+    }
+
+    const fxBase = getBaseCurrency();
+    let fxRate = null;
+    if (quoteCurrency) {
+      try {
+        const rates = await fetchFxRates([quoteCurrency]);
+        const rate = Number(rates && rates[quoteCurrency]);
+        if (Number.isFinite(rate) && rate > 0) fxRate = rate;
+        else {
+          const implied = fxForCurrency(quoteCurrency, null, fxBase);
+          if (implied != null) fxRate = implied;
+        }
+      } catch (_) { /* the purchase is kept; cost uses the current rate later */ }
     }
 
     const purchase = {
@@ -3052,6 +3182,11 @@ async function submitAddPurchase() {
       shares,
       exactSharesProvided,
     };
+    if (quoteCurrency) purchase.currency = quoteCurrency;
+    if (fxRate != null) {
+      purchase.fxRate = fxRate;
+      purchase.fxBase = fxBase;
+    }
 
     const portfolio = getPortfolio();
     portfolio.push(purchase);
@@ -3208,7 +3343,7 @@ function exportPurchasesCSV() {
   const portfolio = getPortfolio();
   if (!portfolio.length) return;
   const today   = new Date().toISOString().split('T')[0];
-  const headers = ['Date', 'Ticker', 'Company', 'Sector', 'Amount (EUR)', 'Price/Share', 'Shares'];
+  const headers = ['Date', 'Ticker', 'Company', 'Sector', 'Amount', 'Price/Share', 'Shares'];
   const sorted  = [...portfolio].sort((a, b) =>
     purchaseDateSortDir * (a.date < b.date ? 1 : a.date > b.date ? -1 : 0)
   );
@@ -3228,7 +3363,7 @@ function exportSummaryCSV() {
   const open = positionSummaries(getPortfolio()).filter(c => !c.closed);
   if (!open.length) return;
   const today   = new Date().toISOString().split('T')[0];
-  const headers = ['Ticker', 'Company', 'Sector', 'Total Invested (EUR)', 'Purchases', 'Avg Price/Share', 'Total Shares'];
+  const headers = ['Ticker', 'Company', 'Sector', 'Total Invested', 'Purchases', 'Avg Price/Share', 'Total Shares'];
   const sorted  = [...open].sort((a, b) => b.remainingCost - a.remainingCost);
   const rows    = sorted.map(c => [
     c.symbol,
@@ -3247,6 +3382,8 @@ function exportSummaryCSV() {
 
 let holdingQuotes = {};
 let holdingFx = {};
+let fxCache = { quote: '', rates: {}, missing: [] };
+let fxInflight = null;
 let portfolioIncomeLoaded = false;
 let portfolioIncomeLoading = false;
 let portfolioIncomeToken = 0;
@@ -3324,7 +3461,7 @@ function renderPortfolioIncome() {
   const held = holdings.map(row => Object.assign({}, row, {
     transactions: transactions[row.symbol] || [],
   }));
-  const model = portfolioSnapshot(held, holdingQuotes, holdingFx, getWithholdingTax());
+  const model = portfolioSnapshot(held, holdingQuotes, holdingFx, getWithholdingTax(), undefined, getBaseCurrency());
   summary.innerHTML = holdingsSummaryHTML(model);
   table.innerHTML = holdingsTableHTML(model);
   calendar.innerHTML = calendarHTML(model);
@@ -3438,7 +3575,7 @@ async function refreshPortfolioIncome(force) {
     }
     let rates = {};
     if (currencies.length) {
-      const fxRes = await fetch('/api/fx?currencies=' + encodeURIComponent(currencies.join(',')));
+      const fxRes = await fetch('/api/fx?currencies=' + encodeURIComponent(currencies.join(',')) + '&quote=' + encodeURIComponent(getBaseCurrency()));
       if (!fxRes.ok) throw new Error('fx');
       const payload = await fxRes.json();
       rates = payload && payload.rates ? payload.rates : {};

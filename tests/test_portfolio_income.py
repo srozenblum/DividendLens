@@ -138,6 +138,9 @@ const {
   parseShares,
   normalizeSymbol,
   holdingsFromLedger,
+  fxForCurrency,
+  costInBase,
+  positionCostInBase,
 } = require("./static/portfolio.js");
 
 const out = {
@@ -246,6 +249,24 @@ const soldOnEx = upsSnap([
   { date: "2026-01-10", shares: 1.2 },
   { type: "sell", date: "2026-11-16", shares: 1.2 },
 ], 0);
+out.fx = {
+  usdToEur: fxForCurrency("USD", 0.92, "EUR"),
+  eurIdentity: fxForCurrency("EUR", null, "EUR"),
+  penceToPounds: fxForCurrency("GBp", null, "GBP"),
+  audNeedsRate: fxForCurrency("AUD", null, "EUR"),
+  audStillOne: fxForCurrency("AUD", null),
+  stored: costInBase({ amountEUR: 100, shares: 2, fxRate: 0.9, fxBase: "EUR", currency: "USD" }, 0.5, "EUR"),
+  fallback: costInBase({ amountEUR: 100, shares: 2, currency: "USD" }, 0.5, "EUR"),
+  oldWithoutCurrency: costInBase({ amountEUR: 80, shares: 2 }, 0.5, "EUR", "USD"),
+  position: positionCostInBase(
+    [
+      { amountEUR: 100, shares: 2, currency: "USD", fxRate: 0.9, fxBase: "EUR" },
+      { amountEUR: 40, shares: 1, currency: "USD" },
+    ],
+    { USD: 0.8 },
+    "EUR",
+  ),
+};
 out.pendingCalendar = {
   heldDecember: heldBefore.calendar.find(month => month.month === "2026-12"),
   heldMarch: heldBefore.calendar.find(month => month.month === "2027-03"),
@@ -287,6 +308,18 @@ process.stdout.write(JSON.stringify(out));
 
     aud = result["audHolding"]
     assert aud["grossAud"] == 8
+    fx = result["fx"]
+    assert abs(fx["usdToEur"] - 0.92) < 1e-12
+    assert fx["eurIdentity"] == 1
+    assert fx["penceToPounds"] == 0.01
+    assert fx["audNeedsRate"] is None
+    assert fx["audStillOne"] == 1
+    # A new buy keeps the rate from the day it was saved. An older buy uses the current rate.
+    assert abs(fx["stored"] - 90) < 1e-12
+    assert abs(fx["fallback"] - 50) < 1e-12
+    assert abs(fx["oldWithoutCurrency"] - 40) < 1e-12
+    assert fx["position"]["costKnown"] is True
+    assert abs(fx["position"]["remainingCost"] - 122) < 1e-12
     assert aud["valueAud"] == 200
     assert abs(aud["net"] - 6.48) < 1e-9
 
