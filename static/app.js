@@ -29,7 +29,7 @@ const METRICS = [
 ];
 
 const YIELD_FORWARD_TOOLTIP = 'The latest dividend, annualised, divided by the current price. The recommendation compares this yield with the company\'s own average.';
-const METHOD_TOOLTIP = 'Buy a quality dividend company when it is cheap versus its own history, and do not sell. The label uses the dividend yield and the P/E, each compared with this company\'s own average, plus a pass/fail check for a dividend cut. Other figures sit under See details and do not change the label.';
+const METHOD_TOOLTIP = 'Buy when the yield and the P/E look attractive versus this company\'s own median, and do not sell. The dot is green when the figure is better than that median, grey when it is close, and red when it is worse. A hollow dot means there is not enough history. A dividend cut fails the filter. Other figures are under See details.';
 const YIELD_TRAILING_TOOLTIP = 'The sum of dividends paid over the last 12 months, divided by the current price. This is the figure brokers such as Revolut usually show.';
 const YIELD_COLUMN_TOOLTIP = YIELD_FORWARD_TOOLTIP + ' The trailing 12-month yield for each row is in the info tip on that cell, and on the analysis page.';
 const DEBT_UNUSED_TOOLTIP = 'Debt/EBITDA is not used in the recommendation for banks and insurers. EBITDA is not a meaningful measure of a bank or an insurer, so this ratio does not change the label.';
@@ -181,7 +181,7 @@ function getScoreSettings() {
     yieldFloor: legacyFloor,
     growerFloor: readStoredNumber('dlGrowerFloor', 3),
     bandPercent: readStoredNumber('dlBandPercent', 10),
-    averageYears: readStoredNumber('dlAverageYears', 5),
+    averageYears: readStoredNumber('dlAverageYears', 10),
     cutLookbackYears: readStoredNumber('dlCutLookbackYears', 5),
   });
 }
@@ -763,11 +763,10 @@ function renderWatchlistTable() {
     return (
       `<tr class="${rowCls.trim()}" onclick="analyzeStock('${esc(item.symbol)}')">` +
       `<td><span class="wl-ticker">${esc(item.symbol)}</span></td>` +
-      `<td class="rec-cell">${rb ? `<span class="rec-pill ${rb.cls}">${rb.label}</span>` : '—'}` +
-      (reason ? `<div class="rec-reason-line">${esc(reason)}</div>` : '') +
+      `<td class="rec-cell">${rb ? `<span class="rec-pill ${rb.cls}"${recKey === 'fails_filter' && reason ? ` data-tooltip="${esc(reason)}" aria-label="${esc(rb.label + '. ' + reason)}"` : ''}>${rb.label}</span>` : '—'}` +
       `${recommendationChangeHTML(item.symbol)}</td>` +
-      `<td class="cmp-cell">${comparisonCellHTML(scored, 'yield')}</td>` +
-      `<td class="cmp-cell">${comparisonCellHTML(scored, 'pe')}</td>` +
+      `<td class="cmp-cell">${metricWithDotHTML(item.divYield == null ? '—' : formatYieldPct(item.divYield), 'yield', scored)}</td>` +
+      `<td class="cmp-cell">${metricWithDotHTML(item.per == null ? '—' : Number(item.per).toFixed(1) + 'x', 'pe', scored)}</td>` +
       `<td class="td-company">${esc(item.name || '')}</td>` +
       `<td class="td-sector">${esc(sector)}</td>` +
       `<td data-note-sym="${esc(item.symbol)}">${notePreviewHTML(item.notes || '', item.symbol)}</td>` +
@@ -791,8 +790,8 @@ function renderWatchlistTable() {
     `<thead><tr>` +
     `<th class="sortable" onclick="setWlSort('ticker')">Ticker ${si('ticker')}</th>` +
     `<th class="sortable" onclick="setWlSort('rec')" style="min-width:140px">Recommendation ${si('rec')}</th>` +
-    `<th class="sortable" onclick="setWlSort('yield')">Yield vs avg ${yieldTipIcon(METHOD_TOOLTIP)} ${si('yield')}</th>` +
-    `<th class="sortable" onclick="setWlSort('per')">P/E vs avg ${si('per')}</th>` +
+    `<th class="sortable" onclick="setWlSort('yield')">Yield ${yieldTipIcon(METHOD_TOOLTIP)} ${si('yield')}</th>` +
+    `<th class="sortable" onclick="setWlSort('per')">P/E ${si('per')}</th>` +
     `<th>Company</th>` +
     `<th class="sortable" onclick="setWlSort('sector')">Sector ${si('sector')}</th>` +
     `<th style="min-width:140px">Notes</th>` +
@@ -1405,12 +1404,38 @@ function buildRecSummary(scores) {
   return (scores && scores.reason) || '';
 }
 
+function historyDotLabel(kind, scored) {
+  if (!scored) return '';
+  const short = kind === 'pe' ? scored.peShort === true : scored.yieldShort === true;
+  const state = kind === 'pe' ? scored.peState : scored.yieldState;
+  const years = scored.averageYears || 10;
+  const median = kind === 'pe' ? scored.peAverage : scored.yieldAverage;
+  const name = kind === 'pe' ? 'P/E' : 'Yield';
+  if (kind === 'pe' && scored.epsStatus === 'negative') return name + ', worse. Earnings are negative';
+  if (kind === 'pe' && scored.epsStatus === 'missing') return name + ', worse. P/E is unavailable';
+  if (short || median == null) return name + ', not enough history';
+  const shown = kind === 'pe'
+    ? Number(median).toFixed(1)
+    : Number(median).toFixed(2) + '%';
+  const word = state === 'better' || state === 'worse' ? state : 'near';
+  return name + ', ' + word + '. ' + years + 'y median ' + shown;
+}
+
+function metricWithDotHTML(valueText, kind, scored) {
+  const text = esc(valueText);
+  if (!scored) return text;
+  const short = kind === 'pe' ? scored.peShort === true : scored.yieldShort === true;
+  const state = kind === 'pe' ? scored.peState : scored.yieldState;
+  const cls = short ? 'short' : (state === 'better' || state === 'worse' ? state : 'near');
+  const label = historyDotLabel(kind, scored);
+  return text + `<span class="hist-dot hist-dot-${cls}" role="img" aria-label="${esc(label)}" data-tooltip="${esc(label)}"></span>`;
+}
+
 function comparisonCellHTML(scored, which) {
   if (!scored) return '—';
   const line = which === 'pe' ? scored.peLine : scored.yieldLine;
-  const state = which === 'pe' ? scored.peState : scored.yieldState;
   if (!line) return '—';
-  return `<span class="cmp-state cmp-state-${esc(state || 'near')}">${esc(line)}</span>`;
+  return esc(line);
 }
 
 function watchlistDetailsHTML(item) {
@@ -1428,6 +1453,10 @@ function watchlistDetailsHTML(item) {
   const trend = item.dividendTrend && WL_TREND_CFG[item.dividendTrend];
   if (trend) bits.push(trend.label + ' dividend');
   if (item.trailingDivYield != null) bits.push('Trailing 12M Yield ' + formatYieldPct(item.trailingDivYield));
+  const scored = item.hasScoreInputs === true ? scoreMetrics(Object.assign(inputsFromItem(item), getScoreSettings())) : null;
+  if (scored && scored.reason) bits.unshift(scored.reason);
+  if (scored && scored.yieldLine) bits.unshift(scored.yieldLine);
+  if (scored && scored.peLine) bits.unshift(scored.peLine);
   const body = bits.length ? bits.join(' · ') : 'Refresh the watchlist to store the extra figures.';
   return (
     `<details class="wl-details" onclick="event.stopPropagation()">` +
@@ -1638,18 +1667,23 @@ function updateAnalysisScoreDom(scores) {
   if (icon) icon.textContent = rec.icon;
   const text = recEl.querySelector('.rec-text');
   if (text) text.textContent = rec.text;
-  const summary = recEl.querySelector('.rec-summary');
+  const summary = document.getElementById('analysis-reason');
   if (summary) summary.textContent = buildRecSummary(scores);
+  const yieldFigure = document.getElementById('analysis-yield-figure');
+  const peFigure = document.getElementById('analysis-pe-figure');
+  const yieldValue = currentAnalysis && currentAnalysis.metrics ? currentAnalysis.metrics.dividendYield : null;
+  const peValue = currentAnalysis && currentAnalysis.metrics ? currentAnalysis.metrics.per : null;
+  if (yieldFigure) {
+    yieldFigure.innerHTML = metricWithDotHTML(yieldValue == null ? '—' : formatYieldPct(yieldValue), 'yield', scores);
+  }
+  if (peFigure) {
+    peFigure.innerHTML = metricWithDotHTML(peValue == null ? '—' : Number(peValue).toFixed(1) + 'x', 'pe', scores);
+  }
   const yieldLine = document.getElementById('analysis-yield-line');
   const peLine = document.getElementById('analysis-pe-line');
-  if (yieldLine) {
-    yieldLine.textContent = scores.yieldLine || '';
-    yieldLine.className = 'cmp-line cmp-state-' + (scores.yieldState || 'near');
-  }
-  if (peLine) {
-    peLine.textContent = scores.peLine || '';
-    peLine.className = 'cmp-line cmp-state-' + (scores.peState || 'near');
-  }
+  if (yieldLine) yieldLine.textContent = scores.yieldLine || '';
+  if (peLine) peLine.textContent = scores.peLine || '';
+  attachTooltipListeners();
   const root = document.getElementById('results-content');
   if (!root) return;
   for (const key of ['perScore', 'yieldScore', 'debtScore', 'bookScore', 'payoutScore']) {
@@ -1785,17 +1819,15 @@ function renderResults(data) {
     (dividendInfo.paysDividends ? '✓ Pays dividends' : '✗ No dividends') +
     `</div></div></div>` +
 
-    `<div class="method-line">How this works ${yieldTipIcon(METHOD_TOOLTIP)}</div>` +
-    `<div class="cmp-lines" aria-label="Yield and P/E versus history">` +
-    `<div class="cmp-line cmp-state-${esc(scores.yieldState || 'near')}" id="analysis-yield-line">${esc(scores.yieldLine || '')}</div>` +
-    `<div class="cmp-line cmp-state-${esc(scores.peState || 'near')}" id="analysis-pe-line">${esc(scores.peLine || '')}</div>` +
+    `<div class="cmp-figures" aria-label="Yield and P/E">` +
+    `<div class="cmp-figure"><span class="cmp-caption">Yield ${yieldTipIcon(METHOD_TOOLTIP)}</span><span class="cmp-num" id="analysis-yield-figure">${metricWithDotHTML(metrics.dividendYield == null ? '—' : formatYieldPct(metrics.dividendYield), 'yield', scores)}</span></div>` +
+    `<div class="cmp-figure"><span class="cmp-caption">P/E</span><span class="cmp-num" id="analysis-pe-figure">${metricWithDotHTML(metrics.per == null ? '—' : Number(metrics.per).toFixed(1) + 'x', 'pe', scores)}</span></div>` +
     `</div>` +
 
     `<div class="rec-block ${rec.cls}" id="analysis-rec">` +
     `<span class="rec-icon">${rec.icon}</span>` +
     `<div class="rec-main">` +
     `<div class="rec-text">${rec.text}</div>` +
-    `<div class="rec-summary" id="analysis-reason">${esc(scores.reason || recSummary)}</div>` +
     `</div>` +
     `</div>` +
 
@@ -1805,6 +1837,9 @@ function renderResults(data) {
     `<details class="see-details">` +
     `<summary>See details</summary>` +
     `<div class="see-details-body">` +
+    `<p class="detail-reason" id="analysis-reason">${esc(scores.reason || recSummary)}</p>` +
+    `<p class="detail-line" id="analysis-yield-line">${esc(scores.yieldLine || '')}</p>` +
+    `<p class="detail-line" id="analysis-pe-line">${esc(scores.peLine || '')}</p>` +
     sustainLine +
     sectorBanner +
     `<div class="metrics-grid">${metricsHTML}</div>` +

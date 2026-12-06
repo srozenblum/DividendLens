@@ -45,7 +45,7 @@ const row = {
   yieldAverage: 3,
   peAverage: 20,
   peYearsUsed: 4,
-  yearsDividendRaised: 5,
+  yearsDividendRaised: 10,
   epsStatus: "ok",
   asOf: "2026-11-29",
 };
@@ -206,8 +206,9 @@ process.stdout.write(JSON.stringify({
   refreshRecords: refresh.includes("recordRefreshedRecommendation"),
   refreshSource: refresh.includes('source: "refresh"') || refresh.includes("source: 'refresh'"),
   tableHasTrailingHeader: table.includes("Trailing 12M Yield"),
-  tableHasForward: table.includes("Yield vs avg"),
-  tableHasPe: table.includes("P/E vs avg"),
+  tableHasForward: table.includes(">Yield ") && table.includes("metricWithDotHTML"),
+  tableHasVsColumns: table.includes("Yield vs avg") || table.includes("P/E vs avg"),
+  tableHasPe: table.includes(">P/E "),
   tableHasDetails: table.includes("watchlistDetailsHTML"),
   tableHasRatioHelper: table.includes("ratioCellHTML"),
   analysisHasTrailing: analysis.includes("Trailing 12M Yield"),
@@ -286,6 +287,7 @@ def test_history_rules():
     assert result["refreshSource"] is True
     assert result["tableHasTrailingHeader"] is False
     assert result["tableHasForward"] is True
+    assert result["tableHasVsColumns"] is False
     assert result["tableHasPe"] is True
     assert result["tableHasDetails"] is True
     # Debt and book value left the table. They stay in the details text.

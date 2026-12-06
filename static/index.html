@@ -70,7 +70,7 @@
         <span class="settings-label" style="margin-bottom:0">Recommendation</span>
         <button onclick="resetScoreSettings()" class="reset-defaults-btn">↺ Reset</button>
       </div>
-      <p class="settings-sublabel">The label compares yield and P/E with each company's own history. A dividend cut fails the filter.</p>
+      <p class="settings-sublabel">The label compares yield and P/E with each company's own median. A dividend cut fails the filter.</p>
 
       <div class="settings-field">
         <label class="settings-field-label" for="yield-floor-input">Yield floor</label>
@@ -91,7 +91,7 @@
                  oninput="onScoreSettingInput()">
           <span class="settings-tax-suffix">%</span>
         </div>
-        <p class="settings-hint">Default 3%. Buy can use this when the dividend was raised every year in the average window.</p>
+        <p class="settings-hint">Default 3%. Buy can use this when the dividend was raised every year in the median window.</p>
       </div>
 
       <div class="settings-field">
@@ -102,17 +102,17 @@
                  oninput="onScoreSettingInput()">
           <span class="settings-tax-suffix">%</span>
         </div>
-        <p class="settings-hint">Default 10%. Inside the band the figure is near its average.</p>
+        <p class="settings-hint">Default 10%. Inside the band the figure is near its median.</p>
       </div>
 
       <div class="settings-field">
-        <label class="settings-field-label" for="average-years-input">Average years</label>
+        <label class="settings-field-label" for="average-years-input">Median years</label>
         <div class="settings-tax-input-wrap">
           <input type="number" id="average-years-input" class="settings-tax-input"
-                 min="3" max="10" step="1" value="5"
+                 min="3" max="10" step="1" value="10"
                  oninput="onScoreSettingInput()">
         </div>
-        <p class="settings-hint">Default 5. How many years of history the averages use.</p>
+        <p class="settings-hint">Default 10. How many years the median uses.</p>
       </div>
 
       <div class="settings-field">
@@ -185,7 +185,7 @@
   <div id="view-watchlist" class="view">
     <div class="view-container">
       <div class="view-header">
-        <h2 class="view-title">Watchlist <span class="info-icon info-icon-inline" data-tooltip="Buy a quality dividend company when it is cheap versus its own history, and do not sell. The label uses the dividend yield and the P/E, each compared with this company's own average, plus a pass/fail check for a dividend cut. Other figures sit under See details and do not change the label.">ⓘ</span></h2>
+        <h2 class="view-title">Watchlist <span class="info-icon info-icon-inline" data-tooltip="Buy when the yield and the P/E look attractive versus this company's own median, and do not sell. The dot is green when the figure is better than that median, grey when it is close, and red when it is worse. A hollow dot means there is not enough history. A dividend cut fails the filter. Other figures are under See details.">ⓘ</span></h2>
         <div class="view-header-right">
           <button class="wl-refresh-btn" onclick="exportWatchlistCSV()">↓ Export CSV</button>
           <button id="wl-refresh-btn" class="wl-refresh-btn" onclick="refreshWatchlist()">↻ Refresh</button>

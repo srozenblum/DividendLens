@@ -126,7 +126,7 @@ def dividend_yield_percent(info: dict):
 DEFAULT_YIELD_FLOOR = 4.0
 DEFAULT_GROWER_FLOOR = 3.0
 DEFAULT_BAND_PERCENT = 10.0
-DEFAULT_AVERAGE_YEARS = 5
+DEFAULT_AVERAGE_YEARS = 10
 DEFAULT_CUT_LOOKBACK_YEARS = 5
 MIN_PE_HISTORY_YEARS = 3
 HISTORY_SAMPLE_DECIMALS = 4
@@ -392,8 +392,18 @@ def historical_pe_points(price_rows, eps_rows, as_of=None, years=10):
     return points
 
 
+def _median(values):
+    """Middle value, or the mean of the two middle values when the count is even."""
+    ordered = sorted(values)
+    count = len(ordered)
+    mid = count // 2
+    if count % 2:
+        return ordered[mid]
+    return (ordered[mid - 1] + ordered[mid]) / 2.0
+
+
 def average_yield_samples(samples, as_of=None, years=DEFAULT_AVERAGE_YEARS):
-    """Mean of the monthly yields inside the last `years` years."""
+    """Median of the monthly yields inside the last `years` years."""
     as_of = _as_of_date(as_of)
     start = _add_years(as_of, -int(years))
     kept = []
@@ -407,11 +417,11 @@ def average_yield_samples(samples, as_of=None, years=DEFAULT_AVERAGE_YEARS):
         kept.append(value)
     if not kept:
         return None, 0
-    return displayed_number(sum(kept) / len(kept), HISTORY_SAMPLE_DECIMALS), len(kept)
+    return displayed_number(_median(kept), HISTORY_SAMPLE_DECIMALS), len(kept)
 
 
 def average_pe_points(points, as_of=None, years=DEFAULT_AVERAGE_YEARS):
-    """Mean P/E of the fiscal years inside the window. One point per year."""
+    """Median P/E of the fiscal years inside the window. One point per year."""
     as_of = _as_of_date(as_of)
     start = _add_years(as_of, -int(years))
     by_year = {}
@@ -428,7 +438,7 @@ def average_pe_points(points, as_of=None, years=DEFAULT_AVERAGE_YEARS):
     if not by_year:
         return None, 0
     values = [item[1] for item in by_year.values()]
-    return displayed_number(sum(values) / len(values), HISTORY_SAMPLE_DECIMALS), len(values)
+    return displayed_number(_median(values), HISTORY_SAMPLE_DECIMALS), len(values)
 
 
 def band_state(current, average, higher_is_better, digits, band_percent):
@@ -494,7 +504,7 @@ def yield_comparison_line(current, average, state, years, short, pays):
         return f"Yield {text} · not enough history ({state})"
     avg = displayed_number(average, YIELD_DISPLAY_DECIMALS)
     avg_text = "—" if avg is None else f"{avg:.2f}%"
-    return f"Yield {text} · {int(years)}y avg {avg_text} ({state})"
+    return f"Yield {text} · {int(years)}y median {avg_text} ({state})"
 
 
 def pe_comparison_line(current, average, state, years, years_used, eps_status):
@@ -506,52 +516,52 @@ def pe_comparison_line(current, average, state, years, years_used, eps_status):
     if years_used is None or int(years_used) < MIN_PE_HISTORY_YEARS or average is None:
         return f"P/E {shown:.1f} · not enough history (near)"
     avg = displayed_number(average, PER_DISPLAY_DECIMALS)
-    return f"P/E {shown:.1f} · {int(years)}y avg {avg:.1f} ({state})"
+    return f"P/E {shown:.1f} · {int(years)}y median {avg:.1f} ({state})"
 
 
 def valuation_reason(yield_state, pe_state, eps_status, pe_short):
     """One sentence for the label. The two 'better' case uses the short form."""
     if yield_state == "better" and pe_state == "better":
-        return "Yield above its average and P/E below it"
+        return "Yield above its median and P/E below it"
     if yield_state == "better" and pe_state == "near" and not pe_short:
-        return "Yield above its average"
+        return "Yield above its median"
     if yield_state == "near" and pe_state == "better":
-        return "P/E below its average"
+        return "P/E below its median"
     if yield_state == "better" and pe_state == "worse" and eps_status == "negative":
-        return "Yield above its average but earnings are negative"
+        return "Yield above its median but earnings are negative"
     if yield_state == "better" and pe_state == "worse" and eps_status == "missing":
-        return "Yield above its average but P/E is unavailable"
+        return "Yield above its median but P/E is unavailable"
     if yield_state == "better" and pe_state == "worse":
-        return "Yield above its average but P/E above it"
+        return "Yield above its median but P/E above it"
     if yield_state == "worse" and pe_state == "better":
-        return "P/E below its average but yield below it"
+        return "P/E below its median but yield below it"
     if yield_state == "near" and pe_state == "near" and pe_short:
-        return "Yield near its average and P/E not enough history"
+        return "Yield near its median and P/E not enough history"
     if yield_state == "near" and pe_state == "near":
-        return "Yield and P/E are near their averages"
+        return "Yield and P/E are near their medians"
     if yield_state == "better" and pe_short:
-        return "Yield above its average"
+        return "Yield above its median"
     if yield_state == "worse" and pe_short:
-        return "Yield below its average"
+        return "Yield below its median"
     if yield_state == "worse" and pe_state == "near" and not pe_short and eps_status == "ok":
-        return "Yield below its average"
+        return "Yield below its median"
     if yield_state == "near" and pe_state == "worse" and eps_status == "negative":
         return "Earnings are negative"
     if yield_state == "near" and pe_state == "worse" and eps_status == "missing":
         return "P/E is unavailable"
     if yield_state == "near" and pe_state == "worse":
-        return "P/E above its average"
+        return "P/E above its median"
     if yield_state == "worse" and pe_state == "worse" and eps_status == "negative":
-        return "Yield below its average and earnings are negative"
+        return "Yield below its median and earnings are negative"
     if yield_state == "worse" and pe_state == "worse" and eps_status == "missing":
-        return "Yield below its average and P/E is unavailable"
+        return "Yield below its median and P/E is unavailable"
     if yield_state == "worse" and pe_state == "worse":
-        return "Yield below its average and P/E above it"
+        return "Yield below its median and P/E above it"
     if yield_state == "worse" and eps_status == "negative":
-        return "Yield below its average and earnings are negative"
+        return "Yield below its median and earnings are negative"
     if yield_state == "worse" and eps_status == "missing":
-        return "Yield below its average and P/E is unavailable"
-    return "Yield and P/E are mixed versus their averages"
+        return "Yield below its median and P/E is unavailable"
+    return "Yield and P/E are mixed versus their medians"
 
 
 def current_pe_status(info, price=None):
@@ -778,6 +788,9 @@ def score_metrics(
         ),
         "yieldState": yield_state,
         "peState": pe_state,
+        "yieldShort": yield_short,
+        "peShort": pe_short,
+        "averageYears": average_years,
         "yieldAverage": None if yield_average is None else displayed_number(yield_average, HISTORY_SAMPLE_DECIMALS),
         "peAverage": None if pe_average is None else displayed_number(pe_average, HISTORY_SAMPLE_DECIMALS),
         "peYearsUsed": 0 if pe_years_used is None else int(pe_years_used),

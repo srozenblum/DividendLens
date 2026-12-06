@@ -73,7 +73,7 @@ CASES = [
         "overallRecommendation": "strong_buy",
         "yieldState": "better",
         "peState": "better",
-        "reason": "Yield above its average and P/E below it",
+        "reason": "Yield above its median and P/E below it",
         "sustainabilityWarning": False,
     }),
     _case("yield exactly on the high band edge is better", {
@@ -86,13 +86,13 @@ CASES = [
     _case("yield just under the displayed high edge is near", {
         "yieldState": "near",
         "overallRecommendation": "buy",
-        "reason": "P/E below its average",
+        "reason": "P/E below its median",
     }, dividendYield=4.284, yieldAverage=3.90),
     _case("yield exactly on the low band edge is worse", {
         "yieldState": "worse",
         "peState": "near",
         "overallRecommendation": "avoid_overvalued",
-        "reason": "Yield below its average",
+        "reason": "Yield below its median",
     }, dividendYield=9.00, yieldAverage=10.0, per=17.0, peAverage=17.0),
     _case("yield that displays as the low edge is worse", {
         "yieldState": "worse",
@@ -110,12 +110,12 @@ CASES = [
     _case("P/E just above the displayed cheap edge is near", {
         "peState": "near",
         "overallRecommendation": "buy",
-        "reason": "Yield above its average",
+        "reason": "Yield above its median",
     }, per=15.36, peAverage=17.0),
     _case("P/E exactly on the rich edge is worse", {
         "peState": "worse",
         "overallRecommendation": "neutral",
-        "reason": "Yield above its average but P/E above it",
+        "reason": "Yield above its median but P/E above it",
     }, per=18.7, peAverage=17.0),
     _case("P/E that displays as the rich edge is worse", {
         "peState": "worse",
@@ -125,17 +125,17 @@ CASES = [
     }, per=18.64, peAverage=17.0),
     _case("one better and one near at the yield floor is buy", {
         "overallRecommendation": "buy",
-        "reason": "Yield above its average",
+        "reason": "Yield above its median",
     }, per=17.0, peAverage=17.0),
     _case("P/E better and yield near at the floor is buy", {
         "overallRecommendation": "buy",
         "yieldState": "near",
         "peState": "better",
-        "reason": "P/E below its average",
+        "reason": "P/E below its median",
     }, dividendYield=4.00, yieldAverage=4.00, per=13.0, peAverage=17.0),
     _case("both better but only the grower floor is buy", {
         "overallRecommendation": "buy",
-        "reason": "Yield above its average and P/E below it",
+        "reason": "Yield above its median and P/E below it",
     }, dividendYield=3.50, yieldAverage=3.00, yearsDividendRaised=5),
     _case("both better below the floor without five raises is neutral", {
         "overallRecommendation": "neutral",
@@ -156,46 +156,46 @@ CASES = [
     }, dividendYield=3.20, yieldAverage=2.50, yieldFloor=5, yearsDividendRaised=5),
     _case("one better and one worse is neutral", {
         "overallRecommendation": "neutral",
-        "reason": "Yield above its average but P/E above it",
+        "reason": "Yield above its median but P/E above it",
     }, per=25.0, peAverage=17.0),
     _case("both near is neutral", {
         "overallRecommendation": "neutral",
         "yieldState": "near",
         "peState": "near",
-        "reason": "Yield and P/E are near their averages",
+        "reason": "Yield and P/E are near their medians",
     }, dividendYield=4.00, yieldAverage=4.00, per=17.0, peAverage=17.0),
     _case("yield worse and P/E near is overvalued", {
         "overallRecommendation": "avoid_overvalued",
-        "reason": "Yield below its average",
+        "reason": "Yield below its median",
     }, dividendYield=3.00, yieldAverage=4.00, per=17.0, peAverage=17.0),
     _case("P/E worse and yield near is overvalued", {
         "overallRecommendation": "avoid_overvalued",
-        "reason": "P/E above its average",
+        "reason": "P/E above its median",
     }, dividendYield=4.20, yieldAverage=4.00, per=22.0, peAverage=17.0),
     _case("both worse is overvalued", {
         "overallRecommendation": "avoid_overvalued",
-        "reason": "Yield below its average and P/E above it",
+        "reason": "Yield below its median and P/E above it",
     }, dividendYield=3.00, yieldAverage=4.00, per=22.0, peAverage=17.0),
     _case("fewer than three P/E years is near and can still be a buy", {
         "overallRecommendation": "buy",
         "peState": "near",
-        "reason": "Yield above its average",
+        "reason": "Yield above its median",
         "peLine": "P/E 13.0 · not enough history (near)",
     }, peYearsUsed=2),
     _case("short P/E history with a near yield is neutral", {
         "overallRecommendation": "neutral",
-        "reason": "Yield near its average and P/E not enough history",
+        "reason": "Yield near its median and P/E not enough history",
     }, dividendYield=4.00, yieldAverage=4.00, peYearsUsed=1),
     _case("missing yield history is near", {
         "yieldState": "near",
         "overallRecommendation": "buy",
-        "reason": "P/E below its average",
+        "reason": "P/E below its median",
     }, yieldAverage=None),
     _case("negative earnings make P/E worse", {
         "overallRecommendation": "neutral",
         "peState": "worse",
         "epsStatus": "negative",
-        "reason": "Yield above its average but earnings are negative",
+        "reason": "Yield above its median but earnings are negative",
         "peLine": "P/E n/a · earnings are negative (worse)",
     }, per=None, epsStatus="negative"),
     _case("negative earnings and a near yield is overvalued", {
@@ -457,8 +457,51 @@ def test_settings_query_names():
     assert {"min_yield", "minYield"} <= names
 
 
+def test_window_is_the_median_over_ten_years_by_default():
+    assert main.default_score_settings()["averageYears"] == 10
+    samples = [
+        {"date": "2024-01-31", "yield": 1.0},
+        {"date": "2024-02-29", "yield": 2.0},
+        {"date": "2024-03-31", "yield": 100.0},
+    ]
+    value, count = main.average_yield_samples(samples, "2024-06-15", 5)
+    assert count == 3
+    assert value == 2.0
+    points = [
+        {"date": "2021-12-31", "pe": 10.0},
+        {"date": "2022-12-31", "pe": 12.0},
+        {"date": "2023-12-31", "pe": 14.0},
+        {"date": "2024-12-31", "pe": 40.0},
+    ]
+    pe, years = main.average_pe_points(points, "2025-06-15", 5)
+    assert years == 4
+    assert pe == 13.0
+    script = r"""
+const scoring = require("./static/scoring.js");
+const yieldAvg = scoring.averageYieldSamples([
+  { date: "2024-01-31", yield: 1 },
+  { date: "2024-02-29", yield: 2 },
+  { date: "2024-03-31", yield: 100 },
+], "2024-06-15", 5);
+const peAvg = scoring.averagePePoints([
+  { date: "2021-12-31", pe: 10 },
+  { date: "2022-12-31", pe: 12 },
+  { date: "2023-12-31", pe: 14 },
+  { date: "2024-12-31", pe: 40 },
+], "2025-06-15", 5);
+process.stdout.write(JSON.stringify({ yield: yieldAvg.average, pe: peAvg.average }));
+"""
+    proc = subprocess.run(["node", "-e", script], capture_output=True, text=True, cwd=ROOT, check=False)
+    if proc.returncode != 0:
+        raise AssertionError(proc.stderr or proc.stdout)
+    got = json.loads(proc.stdout)
+    assert got["yield"] == 2
+    assert got["pe"] == 13
+
+
 if __name__ == "__main__":
     test_python_and_javascript_agree()
     test_score_stock_uses_trailing_earnings()
     test_settings_query_names()
+    test_window_is_the_median_over_ten_years_by_default()
     print(f"All scoring tests passed ({len(CASES)} cases, Python and JavaScript).")
