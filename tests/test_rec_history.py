@@ -42,6 +42,12 @@ const row = {
   priceToBook: 1.47,
   payoutRatio: 50,
   recommendation: "strong_buy",
+  yieldAverage: 3,
+  peAverage: 20,
+  peYearsUsed: 4,
+  yearsDividendRaised: 5,
+  epsStatus: "ok",
+  asOf: "2026-11-29",
 };
 
 const raised = Object.assign({}, row, { divYield: 6.5 });
@@ -200,7 +206,9 @@ process.stdout.write(JSON.stringify({
   refreshRecords: refresh.includes("recordRefreshedRecommendation"),
   refreshSource: refresh.includes('source: "refresh"') || refresh.includes("source: 'refresh'"),
   tableHasTrailingHeader: table.includes("Trailing 12M Yield"),
-  tableHasForward: table.includes("Forward Yield"),
+  tableHasForward: table.includes("Yield vs avg"),
+  tableHasPe: table.includes("P/E vs avg"),
+  tableHasDetails: table.includes("watchlistDetailsHTML"),
   tableHasRatioHelper: table.includes("ratioCellHTML"),
   analysisHasTrailing: analysis.includes("Trailing 12M Yield"),
   analysisGreys: analysis.includes("metric-unused"),
@@ -238,7 +246,8 @@ def test_history_rules():
     assert entry["metrics"]["forwardYield"] == 6.5
     assert entry["metrics"]["per"] == 12.4
     assert entry["metrics"]["minYield"] == 5
-    assert entry["metrics"]["maxPer"] == 15
+    assert entry["metrics"]["yieldFloor"] == 5
+    assert "maxPer" not in entry["metrics"]
 
     assert result["slider"] == "not_refresh"
     assert result["sliderCount"] == 0
@@ -277,7 +286,10 @@ def test_history_rules():
     assert result["refreshSource"] is True
     assert result["tableHasTrailingHeader"] is False
     assert result["tableHasForward"] is True
-    assert result["tableHasRatioHelper"] is True
+    assert result["tableHasPe"] is True
+    assert result["tableHasDetails"] is True
+    # Debt and book value left the table. They stay in the details text.
+    assert result["tableHasRatioHelper"] is False
     assert result["analysisHasTrailing"] is True
     assert result["analysisGreys"] is True
 

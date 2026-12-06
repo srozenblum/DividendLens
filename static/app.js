@@ -28,7 +28,8 @@ const METRICS = [
   { key: 'payoutRatio',   label: 'Payout Ratio',  scoreKey: 'payoutScore', fmt: v => v.toFixed(1) + '%', tooltip: 'The percentage of earnings paid out as dividends. Between 40–60% is ideal — enough reward for shareholders while keeping money to grow. Above 80% may be unsustainable long-term.' },
 ];
 
-const YIELD_FORWARD_TOOLTIP = 'The latest dividend, annualised, divided by the current price. It shows what the company would pay you if it keeps the current dividend. A forward yield at or above your minimum counts as a high yield.';
+const YIELD_FORWARD_TOOLTIP = 'The latest dividend, annualised, divided by the current price. The recommendation compares this yield with the company\'s own average.';
+const METHOD_TOOLTIP = 'Buy a quality dividend company when it is cheap versus its own history, and do not sell. The label uses the dividend yield and the P/E, each compared with this company\'s own average, plus a pass/fail check for a dividend cut. Other figures sit under See details and do not change the label.';
 const YIELD_TRAILING_TOOLTIP = 'The sum of dividends paid over the last 12 months, divided by the current price. This is the figure brokers such as Revolut usually show.';
 const YIELD_COLUMN_TOOLTIP = YIELD_FORWARD_TOOLTIP + ' The trailing 12-month yield for each row is in the info tip on that cell, and on the analysis page.';
 const DEBT_UNUSED_TOOLTIP = 'Debt/EBITDA is not used in the recommendation for banks and insurers. EBITDA is not a meaningful measure of a bank or an insurer, so this ratio does not change the label.';
@@ -36,6 +37,9 @@ const BOOK_UNUSED_TOOLTIP = 'Price/Book is not used in the recommendation for ba
 
 const SCORE_CFG = {
   perScore: {
+    better:         { label: 'Below average', cls: 's-green'  },
+    near:           { label: 'Near average',  cls: 's-yellow' },
+    worse:          { label: 'Above average', cls: 's-red'    },
     buy:            { label: 'Undervalued',   cls: 's-green'  },
     neutral:        { label: 'Fair Value',    cls: 's-yellow' },
     expensive:      { label: 'Expensive',     cls: 's-red'    },
@@ -43,6 +47,9 @@ const SCORE_CFG = {
     not_applicable: { label: 'Not Applicable', cls: 's-gray'  },
   },
   yieldScore: {
+    better:         { label: 'Above average', cls: 's-green'  },
+    near:           { label: 'Near average',  cls: 's-yellow' },
+    worse:          { label: 'Below average', cls: 's-red'    },
     buy:            { label: 'High Yield', cls: 's-green'  },
     neutral:        { label: 'Moderate',   cls: 's-yellow' },
     low:            { label: 'Low Yield',  cls: 's-yellow' },
@@ -78,17 +85,19 @@ const RECOMMENDATION_ORDER = {
   buy:                2,
   neutral:            3,
   avoid_overvalued:   4,
-  avoid_no_dividends: 5,
-  insufficient_data:  6,
+  fails_filter:       5,
+  avoid_no_dividends: 6,
+  insufficient_data:  7,
 };
 
 const REC_CFG = {
-  strong_buy:         { icon: '◉', label: 'Recommendation', text: 'Strong buying opportunity',             cls: 'strong_buy'         },
-  buy:                { icon: '◎', label: 'Recommendation', text: 'Favorable entry point',                 cls: 'buy'                },
-  neutral:            { icon: '◌', label: 'Recommendation', text: 'Neutral — wait for better price',       cls: 'neutral'            },
-  avoid_overvalued:   { icon: '✕', label: 'Recommendation', text: 'Pays dividends — not the right price',  cls: 'avoid_overvalued'   },
-  avoid_no_dividends: { icon: '◯', label: 'Recommendation', text: 'Does not pay dividends',                cls: 'avoid_no_dividends' },
-  insufficient_data:  { icon: '?', label: 'Recommendation', text: 'Insufficient data to evaluate',         cls: 'insufficient_data'  },
+  strong_buy:         { icon: '◉', label: 'Recommendation', text: 'Strong Buy',     cls: 'strong_buy'         },
+  buy:                { icon: '◎', label: 'Recommendation', text: 'Buy',            cls: 'buy'                },
+  neutral:            { icon: '◌', label: 'Recommendation', text: 'Neutral',        cls: 'neutral'            },
+  avoid_overvalued:   { icon: '✕', label: 'Recommendation', text: 'Overvalued',     cls: 'avoid_overvalued'   },
+  fails_filter:       { icon: '–', label: 'Recommendation', text: 'Fails filter',   cls: 'fails_filter'       },
+  avoid_no_dividends: { icon: '◯', label: 'Recommendation', text: 'No dividends',   cls: 'avoid_no_dividends' },
+  insufficient_data:  { icon: '?', label: 'Recommendation', text: 'No data',        cls: 'insufficient_data'  },
 };
 
 const TREND_CFG = {
@@ -113,13 +122,14 @@ const DIVIDEND_MINI_TREND = {
 };
 
 const REC_BADGE_CFG = {
-  strong_buy:         { label: 'Strong Buy', cls: 'rp-strong-buy'         },
-  buy:                { label: 'Buy',        cls: 'rp-buy'                },
-  neutral:            { label: 'Neutral',    cls: 'rp-neutral'            },
-  avoid_overvalued:   { label: 'Overvalued', cls: 'rp-avoid-overvalued'   },
-  avoid_no_dividends: { label: 'No Divs',    cls: 'rp-avoid-no-dividends' },
-  avoid:              { label: 'Avoid',      cls: 'rp-avoid'              },
-  insufficient_data:  { label: 'No Data',    cls: 'rp-gray'               },
+  strong_buy:         { label: 'Strong Buy',    cls: 'rp-strong-buy'         },
+  buy:                { label: 'Buy',           cls: 'rp-buy'                },
+  neutral:            { label: 'Neutral',       cls: 'rp-neutral'            },
+  avoid_overvalued:   { label: 'Overvalued',    cls: 'rp-avoid-overvalued'   },
+  fails_filter:       { label: 'Fails filter',  cls: 'rp-fails-filter'       },
+  avoid_no_dividends: { label: 'No dividends',  cls: 'rp-avoid-no-dividends' },
+  avoid:              { label: 'Avoid',         cls: 'rp-avoid'              },
+  insufficient_data:  { label: 'No Data',       cls: 'rp-gray'               },
 };
 
 const SECTOR_ORDER = [
@@ -157,12 +167,42 @@ function snapSetting(value, min, max, step, fallback) {
   return Math.round((min + steps * step) * 1000) / 1000;
 }
 
+function readStoredNumber(key, fallback) {
+  const raw = localStorage.getItem(key);
+  if (raw == null || raw === '') return fallback;
+  const n = parseFloat(raw);
+  return Number.isFinite(n) ? n : fallback;
+}
+
+function getScoreSettings() {
+  const storedFloor = localStorage.getItem('dlYieldFloor');
+  const legacyFloor = storedFloor == null ? localStorage.getItem('dlMinYield') : storedFloor;
+  return normalizeScoreSettings({
+    yieldFloor: legacyFloor,
+    growerFloor: readStoredNumber('dlGrowerFloor', 3),
+    bandPercent: readStoredNumber('dlBandPercent', 10),
+    averageYears: readStoredNumber('dlAverageYears', 5),
+    cutLookbackYears: readStoredNumber('dlCutLookbackYears', 5),
+  });
+}
+
+function scoreSettingsPayload() {
+  const settings = getScoreSettings();
+  return {
+    yield_floor: String(settings.yieldFloor),
+    grower_floor: String(settings.growerFloor),
+    band_percent: String(settings.bandPercent),
+    average_years: String(settings.averageYears),
+    cut_lookback_years: String(settings.cutLookbackYears),
+  };
+}
+
 function getMinYield() {
-  return snapSetting(localStorage.getItem('dlMinYield'), 2, 8, 0.5, 4);
+  return getScoreSettings().yieldFloor;
 }
 
 function getMaxPer() {
-  return snapSetting(localStorage.getItem('dlMaxPer'), 8, 25, 1, 15);
+  return 15;
 }
 
 function getCurrencySymbol() {
@@ -212,20 +252,41 @@ function initSettings() {
     taxInput.value = String(getWithholdingTax());
   }
 
-  const minYield = getMinYield();
-  const maxPer = getMaxPer();
-  localStorage.setItem('dlMinYield', String(minYield));
-  localStorage.setItem('dlMaxPer', String(maxPer));
-  const yieldSlider = document.getElementById('yield-slider');
-  const perSlider   = document.getElementById('per-slider');
-  if (yieldSlider) {
-    yieldSlider.value = minYield;
-    document.getElementById('yield-display').textContent = minYield.toFixed(1) + '%';
+  writeScoreSettingInputs(getScoreSettings(), false);
+}
+
+function writeScoreSettingInputs(settings, save) {
+  const fields = [
+    ['yield-floor-input', settings.yieldFloor, 'dlYieldFloor'],
+    ['grower-floor-input', settings.growerFloor, 'dlGrowerFloor'],
+    ['band-input', settings.bandPercent, 'dlBandPercent'],
+    ['average-years-input', settings.averageYears, 'dlAverageYears'],
+    ['cut-lookback-input', settings.cutLookbackYears, 'dlCutLookbackYears'],
+  ];
+  for (const [id, value, key] of fields) {
+    const input = document.getElementById(id);
+    if (input && document.activeElement !== input) input.value = String(value);
+    if (save) localStorage.setItem(key, String(value));
   }
-  if (perSlider) {
-    perSlider.value = maxPer;
-    document.getElementById('per-display').textContent = maxPer + 'x';
-  }
+  if (save) localStorage.setItem('dlMinYield', String(settings.yieldFloor));
+}
+
+function onScoreSettingInput() {
+  const settings = normalizeScoreSettings({
+    yieldFloor: document.getElementById('yield-floor-input')?.value,
+    growerFloor: document.getElementById('grower-floor-input')?.value,
+    bandPercent: document.getElementById('band-input')?.value,
+    averageYears: document.getElementById('average-years-input')?.value,
+    cutLookbackYears: document.getElementById('cut-lookback-input')?.value,
+  });
+  writeScoreSettingInputs(settings, true);
+  onThresholdsChanged();
+}
+
+function resetScoreSettings() {
+  const settings = normalizeScoreSettings({});
+  writeScoreSettingInputs(settings, true);
+  onThresholdsChanged();
 }
 
 function toggleSettings() {
@@ -276,36 +337,6 @@ function setCurrency(sym) {
   updateCurrencyBtns(sym);
   if (currentView === 'portfolio') renderPortfolio();
   if (currentView === 'dividends') _renderDividendsTabContent();
-}
-
-function onYieldSlider(val) {
-  const v = snapSetting(val, 2, 8, 0.5, 4);
-  const display = document.getElementById('yield-display');
-  if (display) display.textContent = v.toFixed(1) + '%';
-  localStorage.setItem('dlMinYield', String(v));
-  onThresholdsChanged();
-}
-
-function onPerSlider(val) {
-  const v = snapSetting(val, 8, 25, 1, 15);
-  const display = document.getElementById('per-display');
-  if (display) display.textContent = v + 'x';
-  localStorage.setItem('dlMaxPer', String(v));
-  onThresholdsChanged();
-}
-
-function resetThresholds() {
-  const yieldSlider = document.getElementById('yield-slider');
-  const perSlider   = document.getElementById('per-slider');
-  if (yieldSlider) yieldSlider.value = 4;
-  if (perSlider)   perSlider.value   = 15;
-  localStorage.setItem('dlMinYield', '4');
-  localStorage.setItem('dlMaxPer', '15');
-  const yieldDisplay = document.getElementById('yield-display');
-  const perDisplay   = document.getElementById('per-display');
-  if (yieldDisplay) yieldDisplay.textContent = '4.0%';
-  if (perDisplay)   perDisplay.textContent   = '15x';
-  onThresholdsChanged();
 }
 
 function onThresholdsChanged() {
@@ -466,6 +497,19 @@ function addToWatchlist(symbol, name, sector, industry, recommendation, divYield
     entry.fcfPayout = scoreInputs.fcfPayout ?? null;
     entry.fcfDeficit = scoreInputs.fcfDeficit === true;
     entry.dividendCutRecent = scoreInputs.dividendCutRecent === true;
+    entry.dividendCutYear = scoreInputs.dividendCutYear ?? null;
+    entry.dividendCutYears = scoreInputs.dividendCutYears || [];
+    entry.yearsDividendRaised = scoreInputs.yearsDividendRaised ?? null;
+    entry.yearsDividendPaid = scoreInputs.yearsDividendPaid ?? null;
+    entry.dividendCagr5y = scoreInputs.dividendCagr5y ?? null;
+    entry.fcfPayoutBasis = scoreInputs.fcfPayoutBasis || null;
+    entry.epsStatus = scoreInputs.epsStatus || null;
+    entry.yieldSamples = Array.isArray(scoreInputs.yieldSamples) ? scoreInputs.yieldSamples : null;
+    entry.pePoints = Array.isArray(scoreInputs.pePoints) ? scoreInputs.pePoints : null;
+    entry.yieldAverage = scoreInputs.yieldAverage ?? null;
+    entry.peAverage = scoreInputs.peAverage ?? null;
+    entry.peYearsUsed = scoreInputs.peYearsUsed ?? null;
+    entry.asOf = scoreInputs.asOf || null;
     entry.hasScoreInputs = true;
   }
   if (idx === -1) wl.push(entry);
@@ -540,6 +584,19 @@ function scoreInputsFromAnalysis(data) {
     fcfPayout: pick('fcfPayout') ?? null,
     fcfDeficit: pick('fcfDeficit') === true,
     dividendCutRecent: pick('dividendCutRecent') === true,
+    dividendCutYear: pick('dividendCutYear') ?? null,
+    dividendCutYears: s.dividendCutYears || [],
+    yearsDividendRaised: pick('yearsDividendRaised') ?? null,
+    yearsDividendPaid: m.yearsDividendPaid ?? null,
+    dividendCagr5y: m.dividendCagr5y ?? null,
+    fcfPayoutBasis: m.fcfPayoutBasis || null,
+    epsStatus: pick('epsStatus') || null,
+    yieldSamples: Array.isArray(s.yieldSamples) ? s.yieldSamples : null,
+    pePoints: Array.isArray(s.pePoints) ? s.pePoints : null,
+    yieldAverage: pick('yieldAverage') ?? null,
+    peAverage: pick('peAverage') ?? null,
+    peYearsUsed: pick('peYearsUsed') ?? null,
+    asOf: s.asOf || null,
     trailingDivYield: m.trailingDividendYield ?? null,
     yieldComparison: m.yieldComparison || null,
     hasScoreInputs: true,
@@ -548,7 +605,8 @@ function scoreInputsFromAnalysis(data) {
 
 function liveScores(data) {
   const inputs = scoreInputsFromAnalysis(data) || {};
-  return scoreMetrics({
+  const settings = getScoreSettings();
+  return scoreMetrics(Object.assign({
     sector: (data.scoringInputs && data.scoringInputs.sector !== undefined)
       ? data.scoringInputs.sector
       : (data.sector || ''),
@@ -563,13 +621,21 @@ function liveScores(data) {
     fcfPayout: inputs.fcfPayout,
     fcfDeficit: inputs.fcfDeficit,
     dividendCutRecent: inputs.dividendCutRecent,
-    minYield: getMinYield(),
-    maxPer: getMaxPer(),
-  });
+    dividendCutYear: inputs.dividendCutYear,
+    dividendCutYears: inputs.dividendCutYears,
+    yearsDividendRaised: inputs.yearsDividendRaised,
+    epsStatus: inputs.epsStatus,
+    yieldSamples: inputs.yieldSamples,
+    pePoints: inputs.pePoints,
+    yieldAverage: inputs.yieldAverage,
+    peAverage: inputs.peAverage,
+    peYearsUsed: inputs.peYearsUsed,
+    asOf: inputs.asOf,
+  }, settings));
 }
 
 function itemRecommendation(item) {
-  return recommendationForItem(item, getMinYield(), getMaxPer());
+  return recommendationForItem(item, getScoreSettings());
 }
 
 function toggleWatchlist() {
@@ -654,8 +720,6 @@ function renderWatchlistTable() {
       if (wlSort.col === 'sector') { av = mapSector(a.sector, a.industry || '', a.symbol); bv = mapSector(b.sector, b.industry || '', b.symbol); }
       if (wlSort.col === 'yield')  { av = a.divYield ?? -1; bv = b.divYield ?? -1; }
       if (wlSort.col === 'per')    { av = a.per ?? 99999;   bv = b.per ?? 99999;   }
-      if (wlSort.col === 'debt')   { av = a.debtToEbitda ?? 99999; bv = b.debtToEbitda ?? 99999; }
-      if (wlSort.col === 'pb')     { av = a.priceToBook ?? 99999; bv = b.priceToBook ?? 99999; }
       if (av < bv) return -wlSort.dir;
       if (av > bv) return  wlSort.dir;
       return 0;
@@ -675,21 +739,24 @@ function renderWatchlistTable() {
   };
 
   const rows = filtered.map(item => {
-    const rb     = REC_BADGE_CFG[itemRecommendation(item)];
+    const recKey = itemRecommendation(item);
+    const rb     = REC_BADGE_CFG[recKey];
     const sector = mapSector(item.sector, item.industry || '', item.symbol);
-    const wt     = item.dividendTrend ? WL_TREND_CFG[item.dividendTrend] : null;
+    const scored = item.hasScoreInputs === true ? scoreMetrics(Object.assign(inputsFromItem(item), getScoreSettings())) : null;
+    const reason = scored && scored.reason ? scored.reason : '';
+    const rowCls = recKey === 'fails_filter' ? ' table-row-clickable row-fails-filter' : ' table-row-clickable';
     return (
-      `<tr class="table-row-clickable" onclick="analyzeStock('${esc(item.symbol)}')">` +
+      `<tr class="${rowCls.trim()}" onclick="analyzeStock('${esc(item.symbol)}')">` +
       `<td><span class="wl-ticker">${esc(item.symbol)}</span></td>` +
+      `<td class="rec-cell">${rb ? `<span class="rec-pill ${rb.cls}">${rb.label}</span>` : '—'}` +
+      (reason ? `<div class="rec-reason-line">${esc(reason)}</div>` : '') +
+      `${recommendationChangeHTML(item.symbol)}</td>` +
+      `<td class="cmp-cell">${comparisonCellHTML(scored, 'yield')}</td>` +
+      `<td class="cmp-cell">${comparisonCellHTML(scored, 'pe')}</td>` +
       `<td class="td-company">${esc(item.name || '')}</td>` +
-      `<td>${esc(sector)}</td>` +
-      `<td class="rec-cell">${rb ? `<span class="rec-pill ${rb.cls}">${rb.label}</span>` : '—'}${watchlistWarningHTML(item)}${recommendationChangeHTML(item.symbol)}</td>` +
-      `<td class="yield-cell">${formatYieldPct(item.divYield)}${yieldTipIcon(forwardYieldTooltip(item))}</td>` +
-      `<td>${item.per != null ? item.per.toFixed(1) + 'x' : '—'}</td>` +
-      ratioCellHTML(item, 'debtToEbitda', v => v.toFixed(2) + 'x') +
-      ratioCellHTML(item, 'priceToBook', v => v.toFixed(2) + 'x') +
-      `<td>${wt ? `<span class="wl-trend-plain" style="color:${wt.color}">${wt.icon} ${wt.label}</span>` : '—'}</td>` +
+      `<td class="td-sector">${esc(sector)}</td>` +
       `<td data-note-sym="${esc(item.symbol)}">${notePreviewHTML(item.notes || '', item.symbol)}</td>` +
+      `<td class="details-cell">${watchlistDetailsHTML(item)}</td>` +
       `<td><div class="table-actions">` +
       `<button class="table-btn-analyze" onclick="event.stopPropagation();analyzeStock('${esc(item.symbol)}')">Analyze</button>` +
       `<button class="table-btn-hold" title="Record a purchase in your portfolio" onclick="event.stopPropagation();openPurchaseFromList('${esc(item.symbol)}')">Hold</button>` +
@@ -704,15 +771,13 @@ function renderWatchlistTable() {
     `<div class="table-wrap"><table class="data-table">` +
     `<thead><tr>` +
     `<th class="sortable" onclick="setWlSort('ticker')">Ticker ${si('ticker')}</th>` +
+    `<th class="sortable" onclick="setWlSort('rec')" style="min-width:140px">Recommendation ${si('rec')}</th>` +
+    `<th class="sortable" onclick="setWlSort('yield')">Yield vs avg ${yieldTipIcon(METHOD_TOOLTIP)} ${si('yield')}</th>` +
+    `<th class="sortable" onclick="setWlSort('per')">P/E vs avg ${si('per')}</th>` +
     `<th>Company</th>` +
     `<th class="sortable" onclick="setWlSort('sector')">Sector ${si('sector')}</th>` +
-    `<th class="sortable" onclick="setWlSort('rec')" style="min-width:140px">Recommendation ${si('rec')}</th>` +
-    `<th class="sortable" onclick="setWlSort('yield')">Forward Yield ${yieldTipIcon(YIELD_COLUMN_TOOLTIP)} ${si('yield')}</th>` +
-    `<th class="sortable" onclick="setWlSort('per')">PER ${si('per')}</th>` +
-    `<th class="sortable" onclick="setWlSort('debt')">Debt/EBITDA ${yieldTipIcon(metricTooltip('debtToEbitda'))} ${si('debt')}</th>` +
-    `<th class="sortable" onclick="setWlSort('pb')">P/B ${yieldTipIcon(metricTooltip('priceToBook'))} ${si('pb')}</th>` +
-    `<th style="min-width:100px">Dividend Trend</th>` +
-    `<th style="min-width:160px">Notes</th>` +
+    `<th style="min-width:140px">Notes</th>` +
+    `<th>Details</th>` +
     `<th>Actions</th>` +
     `</tr></thead>` +
     `<tbody>${rows}</tbody>` +
@@ -998,14 +1063,28 @@ function applyWatchlistRefresh(symbol, data) {
     fcfPayout: inputs.fcfPayout,
     fcfDeficit: inputs.fcfDeficit,
     dividendCutRecent: inputs.dividendCutRecent,
+    dividendCutYear: inputs.dividendCutYear,
+    dividendCutYears: inputs.dividendCutYears,
+    yearsDividendRaised: inputs.yearsDividendRaised,
+    yearsDividendPaid: inputs.yearsDividendPaid,
+    dividendCagr5y: inputs.dividendCagr5y,
+    fcfPayoutBasis: inputs.fcfPayoutBasis,
+    epsStatus: inputs.epsStatus,
+    yieldSamples: inputs.yieldSamples,
+    pePoints: inputs.pePoints,
+    yieldAverage: inputs.yieldAverage,
+    peAverage: inputs.peAverage,
+    peYearsUsed: inputs.peYearsUsed,
+    asOf: inputs.asOf,
     hasScoreInputs: true,
   });
+  const settings = getScoreSettings();
   const recorded = recordRefreshedRecommendation(getRecHistory(), {
     source: 'refresh',
     previousItem,
     nextItem: item,
-    minYield: getMinYield(),
-    maxPer: getMaxPer(),
+    settings: settings,
+    minYield: settings.yieldFloor,
     date: localISODate(),
   });
   if (recorded.recorded) saveRecHistory(recorded.history);
@@ -1073,11 +1152,9 @@ async function refreshWatchlist() {
     const res = await fetch('/api/watchlist', {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({
+      body: JSON.stringify(Object.assign({
         symbols: wl.map(i => i.symbol),
-        min_yield: getMinYield(),
-        max_per: getMaxPer(),
-      }),
+      }, scoreSettingsPayload())),
     });
     if (!res.ok || !res.body) throw new Error('bad response');
     await readNdjson(res.body, (item) => {
@@ -1245,10 +1322,7 @@ async function analyzeStock(ticker) {
   enterResultsState();
   showLoading();
   try {
-    const params = new URLSearchParams({
-      min_yield: String(getMinYield()),
-      max_per: String(getMaxPer()),
-    });
+    const params = new URLSearchParams(scoreSettingsPayload());
     const res = await fetch(`/api/analyze/${encodeURIComponent(symbol)}?${params}`);
     if (currentTicker !== requested) return;
     if (!res.ok) {
@@ -1308,21 +1382,40 @@ function showError(msg) {
 
 // ===== Render Results =====
 
-function buildRecSummary(scores, sector, industry) {
-  const rec = scores.overallRecommendation;
-  if (rec === 'avoid_no_dividends') return 'No dividends — not suited for this strategy';
-  if (rec === 'insufficient_data')  return 'Insufficient data to evaluate';
+function buildRecSummary(scores) {
+  return (scores && scores.reason) || '';
+}
 
-  const parts = [];
-  const perMap   = { buy: 'PER ✓', neutral: 'PER fair', expensive: 'PER expensive' };
-  const yieldMap = { buy: 'Yield ✓', neutral: 'Yield moderate', low: 'Yield low', none: 'No yield' };
-  const debtMap  = { safe: 'Debt safe', moderate: 'Debt moderate', high: 'Debt high' };
-  const skipDebt = ratiosExcludedFromScore(sector, industry).includes('debtToEbitda');
-  if (perMap[scores.perScore])     parts.push(perMap[scores.perScore]);
-  if (yieldMap[scores.yieldScore]) parts.push(yieldMap[scores.yieldScore]);
-  if (!skipDebt && debtMap[scores.debtScore]) parts.push(debtMap[scores.debtScore]);
-  if (scores.sustainabilityWarning) parts.push('Dividend warning');
-  return parts.join('  ·  ') || '—';
+function comparisonCellHTML(scored, which) {
+  if (!scored) return '—';
+  const line = which === 'pe' ? scored.peLine : scored.yieldLine;
+  const state = which === 'pe' ? scored.peState : scored.yieldState;
+  if (!line) return '—';
+  return `<span class="cmp-state cmp-state-${esc(state || 'near')}">${esc(line)}</span>`;
+}
+
+function watchlistDetailsHTML(item) {
+  const bits = [];
+  const add = (label, value) => {
+    if (value != null && value !== '') bits.push(label + ' ' + value);
+  };
+  add('Payout', item.payoutRatio != null ? Number(item.payoutRatio).toFixed(1) + '%' : null);
+  if (item.fcfDeficit) add('Cash payout', 'negative');
+  else add('Cash payout', item.fcfPayout != null ? Number(item.fcfPayout).toFixed(1) + '%' : null);
+  add('Debt/EBITDA', item.debtToEbitda != null ? Number(item.debtToEbitda).toFixed(2) + 'x' : null);
+  add('P/B', item.priceToBook != null ? Number(item.priceToBook).toFixed(2) + 'x' : null);
+  add('Years raised', item.yearsDividendRaised != null ? String(item.yearsDividendRaised) : null);
+  add('5y CAGR', item.dividendCagr5y != null ? Number(item.dividendCagr5y).toFixed(2) + '%' : null);
+  const trend = item.dividendTrend && WL_TREND_CFG[item.dividendTrend];
+  if (trend) bits.push(trend.label + ' dividend');
+  if (item.trailingDivYield != null) bits.push('Trailing 12M Yield ' + formatYieldPct(item.trailingDivYield));
+  const body = bits.length ? bits.join(' · ') : 'Refresh the watchlist to store the extra figures.';
+  return (
+    `<details class="wl-details" onclick="event.stopPropagation()">` +
+    `<summary>See details</summary>` +
+    `<div class="wl-details-body">${esc(body)}</div>` +
+    `</details>`
+  );
 }
 
 function analysisSectorIndustry(data) {
@@ -1339,9 +1432,9 @@ function formatYieldPct(value) {
   return Number(value).toFixed(2) + '%';
 }
 
-const FCF_PAYOUT_TOOLTIP = 'Free-cash-flow payout is the dividends paid divided by free cash flow, from the latest annual cash-flow statement. Above 100% means the dividend is larger than the cash the business generated, and a Strong Buy is held at Buy. Exactly 100% is still covered. n/a means those figures were missing, and a missing figure does not change the recommendation.';
-const FFO_PAYOUT_TOOLTIP = 'REITs are judged on funds from operations, estimated as net income plus depreciation and amortization, instead of free cash flow. Property purchases make free cash flow a poor measure of a REIT. Above 100% means the dividend is larger than that estimate, and a Strong Buy is held at Buy. n/a means the statement did not have the figures, and that does not change the recommendation.';
-const FCF_SKIPPED_TOOLTIP = 'Free-cash-flow payout is not a meaningful dividend check for banks and insurers, so it is not calculated and it does not change the recommendation. A dividend cut can still be a warning.';
+const FCF_PAYOUT_TOOLTIP = 'Free-cash-flow payout is the dividends paid divided by free cash flow, from the latest annual cash-flow statement. Above 100% means the dividend is larger than the cash the business generated. Exactly 100% is still covered. This figure is context only and does not change the recommendation.';
+const FFO_PAYOUT_TOOLTIP = 'REITs are shown with funds from operations, estimated as net income plus depreciation and amortization, instead of free cash flow. This figure is context only and does not change the recommendation.';
+const FCF_SKIPPED_TOOLTIP = 'Free-cash-flow payout is not a meaningful dividend check for banks and insurers, so it is not calculated. It does not change the recommendation. A dividend cut still fails the filter.';
 const YEARS_PAID_TOOLTIP = 'Consecutive years the company paid a dividend, counting back from the last complete year. The current year is left out because it is not finished. A year with no payment breaks the streak, unless the ex-date only slipped across New Year and the gap is still one normal interval. A special dividend still counts as paid.';
 const YEARS_RAISED_TOOLTIP = 'Consecutive years the regular dividend increased, ending with the last complete year. Each year is one full cycle of regular payments as of 31 December (the last 12 for a monthly payer, the last 4 for a quarterly payer), not the raw sum of that calendar year. A payment that slips from December into January does not look like a cut. A one-off or supplemental dividend is left out. A change of 1% or less counts as flat. Amounts are split-adjusted. The current year is left out.';
 const CAGR_TOOLTIP = 'Compound annual growth of the regular dividend from five years ago to the last complete year. Each year is one full cycle of regular payments, so a change in how many ex-dates fell in the calendar year does not move the figure. Special dividends are left out, and the current year is left out. n/a when either year is missing or the starting dividend is zero. This figure does not by itself change the recommendation.';
@@ -1527,8 +1620,17 @@ function updateAnalysisScoreDom(scores) {
   const text = recEl.querySelector('.rec-text');
   if (text) text.textContent = rec.text;
   const summary = recEl.querySelector('.rec-summary');
-  const where = analysisSectorIndustry(currentAnalysis);
-  if (summary) summary.textContent = buildRecSummary(scores, where.sector, where.industry);
+  if (summary) summary.textContent = buildRecSummary(scores);
+  const yieldLine = document.getElementById('analysis-yield-line');
+  const peLine = document.getElementById('analysis-pe-line');
+  if (yieldLine) {
+    yieldLine.textContent = scores.yieldLine || '';
+    yieldLine.className = 'cmp-line cmp-state-' + (scores.yieldState || 'near');
+  }
+  if (peLine) {
+    peLine.textContent = scores.peLine || '';
+    peLine.className = 'cmp-line cmp-state-' + (scores.peState || 'near');
+  }
   const root = document.getElementById('results-content');
   if (!root) return;
   for (const key of ['perScore', 'yieldScore', 'debtScore', 'bookScore', 'payoutScore']) {
@@ -1664,19 +1766,31 @@ function renderResults(data) {
     (dividendInfo.paysDividends ? '✓ Pays dividends' : '✗ No dividends') +
     `</div></div></div>` +
 
-    `<div class="rec-block ${rec.cls}" id="analysis-rec">` +
-    `<span class="rec-icon">${rec.icon}</span>` +
-    `<div class="rec-main"><div class="rec-text">${rec.text}</div></div>` +
-    `<div class="rec-summary">${esc(recSummary)}</div>` +
+    `<div class="method-line">How this works ${yieldTipIcon(METHOD_TOOLTIP)}</div>` +
+    `<div class="cmp-lines" aria-label="Yield and P/E versus history">` +
+    `<div class="cmp-line cmp-state-${esc(scores.yieldState || 'near')}" id="analysis-yield-line">${esc(scores.yieldLine || '')}</div>` +
+    `<div class="cmp-line cmp-state-${esc(scores.peState || 'near')}" id="analysis-pe-line">${esc(scores.peLine || '')}</div>` +
     `</div>` +
 
-    sustainLine +
-    sectorBanner +
+    `<div class="rec-block ${rec.cls}" id="analysis-rec">` +
+    `<span class="rec-icon">${rec.icon}</span>` +
+    `<div class="rec-main">` +
+    `<div class="rec-text">${rec.text}</div>` +
+    `<div class="rec-summary" id="analysis-reason">${esc(scores.reason || recSummary)}</div>` +
+    `</div>` +
+    `</div>` +
+
     noteHTML +
     recommendationHistorySectionHTML(ticker) +
 
+    `<details class="see-details">` +
+    `<summary>See details</summary>` +
+    `<div class="see-details-body">` +
+    sustainLine +
+    sectorBanner +
     `<div class="metrics-grid">${metricsHTML}</div>` +
     sustainabilitySectionHTML(metrics) +
+    `</div></details>` +
 
     `<div class="chart-card">` +
     `<div class="chart-title">12-Month Price History</div>` +
@@ -2974,31 +3088,27 @@ function exportWatchlistCSV() {
   const wl = getWatchlist();
   if (!wl.length) return;
   const today   = new Date().toISOString().split('T')[0];
-  const headers = ['Ticker', 'Company', 'Sector', 'Recommendation', 'Forward Yield (%)', 'Trailing 12M Yield (%)', 'PER', 'Debt/EBITDA', 'Price/Book', 'Dividend Trend', 'Sustainability', 'Notes'];
+  const headers = ['Ticker', 'Company', 'Sector', 'Recommendation', 'Reason', 'Yield (%)', 'Yield average (%)', 'P/E', 'P/E average', 'Payout (%)', 'Debt/EBITDA', 'Price/Book', 'Dividend trend', 'Notes'];
   const rows    = wl.map(item => {
     const sector = mapSector(item.sector, item.industry || '', item.symbol);
     const recKey = itemRecommendation(item);
     const rec    = REC_BADGE_CFG[recKey]?.label || recKey || '';
+    const scored = item.hasScoreInputs === true ? scoreMetrics(Object.assign(inputsFromItem(item), getScoreSettings())) : null;
     const trend  = item.dividendTrend ? (TREND_CFG[item.dividendTrend]?.label || item.dividendTrend) : '';
-    const facts  = item.hasScoreInputs === true ? sustainabilityFacts({
-      sector: item.sector,
-      industry: item.industry,
-      fcfPayout: item.fcfPayout,
-      fcfDeficit: item.fcfDeficit,
-      dividendCutRecent: item.dividendCutRecent,
-    }) : null;
     return [
       item.symbol,
       item.name || '',
       sector,
       rec,
-      item.divYield != null ? item.divYield.toFixed(2) : '',
-      item.trailingDivYield != null ? item.trailingDivYield.toFixed(2) : '',
-      item.per      != null ? item.per.toFixed(1)      : '',
+      scored ? scored.reason : '',
+      item.divYield != null ? Number(item.divYield).toFixed(2) : '',
+      scored && scored.yieldAverage != null ? Number(scored.yieldAverage).toFixed(2) : '',
+      item.per != null ? Number(item.per).toFixed(1) : '',
+      scored && scored.peAverage != null ? Number(scored.peAverage).toFixed(1) : '',
+      item.payoutRatio != null ? Number(item.payoutRatio).toFixed(1) : '',
       item.debtToEbitda != null ? Number(item.debtToEbitda).toFixed(2) : '',
       item.priceToBook != null ? Number(item.priceToBook).toFixed(2) : '',
       trend,
-      facts && facts.warning ? 'Warning' : '',
       item.notes || '',
     ];
   });
@@ -3218,11 +3328,9 @@ async function refreshPortfolioIncome(force) {
     const res = await fetch('/api/watchlist', {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({
+      body: JSON.stringify(Object.assign({
         symbols: holdings.map(row => row.symbol),
-        min_yield: getMinYield(),
-        max_per: getMaxPer(),
-      }),
+      }, scoreSettingsPayload())),
     });
     if (!res.ok || !res.body) throw new Error('bad response');
     await readNdjson(res.body, item => {
@@ -3377,6 +3485,7 @@ document.addEventListener('keydown', e => {
 });
 
 initSettings();
+attachTooltipListeners();
 populateWlSectorFilter();
 syncRecHistory();
 updateWlBadge();

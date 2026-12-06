@@ -64,37 +64,66 @@
       <p style="color:var(--text-muted);font-size:11px;margin-top:6px;font-style:italic;">Changes the currency symbol only. Values are not converted.</p>
     </div>
 
-    <!-- Thresholds -->
+    <!-- Method settings -->
     <div class="settings-section">
       <div style="display:flex;align-items:center;justify-content:space-between;margin-bottom:8px">
-        <span class="settings-label" style="margin-bottom:0">Buy Thresholds</span>
-        <button onclick="resetThresholds()" class="reset-defaults-btn">↺ Reset</button>
+        <span class="settings-label" style="margin-bottom:0">Recommendation</span>
+        <button onclick="resetScoreSettings()" class="reset-defaults-btn">↺ Reset</button>
       </div>
-      <p class="settings-sublabel">Customize when a stock is considered a buy. A forward yield at or above the minimum counts, and a P/E at or below the maximum counts.</p>
+      <p class="settings-sublabel">The label compares yield and P/E with each company's own history. A dividend cut fails the filter.</p>
 
       <div class="settings-field">
-        <div class="settings-field-label">
-          <span>Min. Dividend Yield for BUY</span>
-          <span class="settings-field-value" id="yield-display">4.0%</span>
+        <label class="settings-field-label" for="yield-floor-input">Yield floor</label>
+        <div class="settings-tax-input-wrap">
+          <input type="number" id="yield-floor-input" class="settings-tax-input"
+                 min="0" max="20" step="0.5" value="4"
+                 oninput="onScoreSettingInput()">
+          <span class="settings-tax-suffix">%</span>
         </div>
-        <input type="range" class="settings-slider" id="yield-slider"
-               min="2" max="8" step="0.5" value="4"
-               oninput="onYieldSlider(this.value)">
-        <p style="font-size:11px;color:var(--text-muted);margin-top:2px">Default: 4.0%</p>
+        <p class="settings-hint">Default 4%. Strong Buy needs at least this yield.</p>
       </div>
 
       <div class="settings-field">
-        <div class="settings-field-label">
-          <span>Max. PER for BUY</span>
-          <span class="settings-field-value" id="per-display">15x</span>
+        <label class="settings-field-label" for="grower-floor-input">Relaxed floor for growers</label>
+        <div class="settings-tax-input-wrap">
+          <input type="number" id="grower-floor-input" class="settings-tax-input"
+                 min="0" max="20" step="0.5" value="3"
+                 oninput="onScoreSettingInput()">
+          <span class="settings-tax-suffix">%</span>
         </div>
-        <input type="range" class="settings-slider" id="per-slider"
-               min="8" max="25" step="1" value="15"
-               oninput="onPerSlider(this.value)">
-        <p style="font-size:11px;color:var(--text-muted);margin-top:2px">Default: 15x</p>
+        <p class="settings-hint">Default 3%. Buy can use this when the dividend was raised every year in the average window.</p>
       </div>
 
+      <div class="settings-field">
+        <label class="settings-field-label" for="band-input">Band around the average</label>
+        <div class="settings-tax-input-wrap">
+          <input type="number" id="band-input" class="settings-tax-input"
+                 min="1" max="50" step="1" value="10"
+                 oninput="onScoreSettingInput()">
+          <span class="settings-tax-suffix">%</span>
+        </div>
+        <p class="settings-hint">Default 10%. Inside the band the figure is near its average.</p>
+      </div>
 
+      <div class="settings-field">
+        <label class="settings-field-label" for="average-years-input">Average years</label>
+        <div class="settings-tax-input-wrap">
+          <input type="number" id="average-years-input" class="settings-tax-input"
+                 min="3" max="10" step="1" value="5"
+                 oninput="onScoreSettingInput()">
+        </div>
+        <p class="settings-hint">Default 5. How many years of history the averages use.</p>
+      </div>
+
+      <div class="settings-field">
+        <label class="settings-field-label" for="cut-lookback-input">Cut lookback years</label>
+        <div class="settings-tax-input-wrap">
+          <input type="number" id="cut-lookback-input" class="settings-tax-input"
+                 min="1" max="15" step="1" value="5"
+                 oninput="onScoreSettingInput()">
+        </div>
+        <p class="settings-hint">Default 5. A regular-dividend cut inside this window fails the filter.</p>
+      </div>
     </div>
 
     <!-- Withholding Tax -->
@@ -115,7 +144,7 @@
 
     <div class="settings-section">
       <span class="settings-label">Recommendation history</span>
-      <p class="settings-sublabel">A watchlist refresh records a recommendation when it changes. Moving the yield or P/E sliders does not.</p>
+      <p class="settings-sublabel">A watchlist refresh records a recommendation when it changes. Changing these settings does not.</p>
       <button type="button" class="reset-defaults-btn" onclick="clearAllRecHistory()">Clear history</button>
     </div>
   </div>
@@ -156,7 +185,7 @@
   <div id="view-watchlist" class="view">
     <div class="view-container">
       <div class="view-header">
-        <h2 class="view-title">Watchlist</h2>
+        <h2 class="view-title">Watchlist <span class="info-icon info-icon-inline" data-tooltip="Buy a quality dividend company when it is cheap versus its own history, and do not sell. The label uses the dividend yield and the P/E, each compared with this company's own average, plus a pass/fail check for a dividend cut. Other figures sit under See details and do not change the label.">ⓘ</span></h2>
         <div class="view-header-right">
           <button class="wl-refresh-btn" onclick="exportWatchlistCSV()">↓ Export CSV</button>
           <button id="wl-refresh-btn" class="wl-refresh-btn" onclick="refreshWatchlist()">↻ Refresh</button>
@@ -174,8 +203,9 @@
           <option value="strong_buy">Strong Buy</option>
           <option value="buy">Buy</option>
           <option value="neutral">Neutral</option>
-          <option value="avoid_overvalued">Avoid</option>
-          <option value="avoid_no_dividends">No Dividends</option>
+          <option value="avoid_overvalued">Overvalued</option>
+          <option value="fails_filter">Fails filter</option>
+          <option value="avoid_no_dividends">No dividends</option>
           <option value="insufficient_data">No Data</option>
         </select>
       </div>

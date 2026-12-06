@@ -6,15 +6,17 @@ A clean, local tool for analyzing stocks through a dividend value investing lens
 
 ## What it does
 
-Dividend Lens helps you decide whether a stock is worth buying **right now**, based on the fundamentals that matter most for dividend investing:
+Dividend Lens helps you decide whether a stock is worth buying **right now** for a long-term dividend portfolio: buy a quality payer when it is cheap versus its own history, and do not sell.
 
-- **P/E Ratio** — is the price reasonable relative to earnings?
-- **Dividend Yield** — how much will it pay you annually?
-- **Debt / EBITDA** — can the company sustain its dividend?
-- **Price / Book** — are you buying assets at a fair price?
-- **Payout Ratio** — is the dividend healthy and sustainable?
+The recommendation uses only two comparisons, plus one filter:
 
-Each stock gets a clear recommendation: STRONG BUY · BUY · NEUTRAL · OVERVALUED · NO DIVIDENDS
+- **Dividend yield** versus the company's own 5-year average
+- **P/E** versus the company's own average
+- **Dividend cut** in the last 5 complete years — a cut fails the filter
+
+Payout, cash flow, debt, book value and growth stay available under See details. They do not change the label.
+
+Each stock gets a clear recommendation: STRONG BUY · BUY · NEUTRAL · OVERVALUED · FAILS FILTER · NO DIVIDENDS
 
 ---
 
@@ -24,7 +26,7 @@ Each stock gets a clear recommendation: STRONG BUY · BUY · NEUTRAL · OVERVALU
 - ⭐ **Watchlist** with sector grouping, filters, sorting, notes and parallel auto-refresh
 - 📊 **Portfolio tracker** with purchase history, weighted average price and sector allocation
 - 💰 **Dividends tracker** with per-payment breakdown, tax calculation and annual chart
-- 🌗 **Dark / light theme** and customizable buy thresholds
+- 🌗 **Dark / light theme** and a few settings for the yield floor, the band and the history window
 - 💾 **CSV export** for watchlist and portfolio data
 - 📡 Data powered by Yahoo Finance via yfinance — no API key needed
 
