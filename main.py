@@ -15,6 +15,7 @@ from decimal import Decimal, ROUND_HALF_UP
 
 from yahoo_cache import (
     YAHOO_CONCURRENCY,
+    cached_balance_sheet,
     cached_cashflow,
     cached_dividend_date,
     cached_dividends,
@@ -530,6 +531,8 @@ def valuation_reason(yield_state, pe_state, eps_status, pe_short):
         return "Yield and P/E are near their averages"
     if yield_state == "better" and pe_short:
         return "Yield above its average"
+    if yield_state == "worse" and pe_short:
+        return "Yield below its average"
     if yield_state == "worse" and pe_state == "near" and not pe_short and eps_status == "ok":
         return "Yield below its average"
     if yield_state == "near" and pe_state == "worse" and eps_status == "negative":
@@ -649,6 +652,8 @@ def score_metrics(
     price_to_book = safe_float(price_to_book)
     payout_percent = safe_float(payout_percent)
 
+    if dividend_cut_years is not None and not isinstance(dividend_cut_years, (list, tuple)):
+        dividend_cut_years = [dividend_cut_years]
     if dividend_cut_years is not None:
         dividend_cut_year = newest_cut_year(dividend_cut_years, cut_lookback_years, as_of)
         dividend_cut = dividend_cut_year is not None
@@ -895,9 +900,82 @@ _NAME_SUFFIXES = re.compile(
 )
 
 def _norm_name(name: str) -> str:
-    name = name.lower().strip()
+    name = re.sub(r"\s+", " ", str(name or "").lower()).strip()
     name = _NAME_SUFFIXES.sub("", name).strip().rstrip(",")
     return name
+
+
+def _exch_rank(exch: str) -> int:
+    try:
+        return EXCHANGE_PRIORITY.index(exch)
+    except ValueError:
+        return len(EXCHANGE_PRIORITY)
+
+
+def rank_search_quotes(quotes, query: str) -> list:
+    """Turn Yahoo search quotes into the rows the suggestion box shows.
+
+    Different symbols are kept. Collapsing every "AXA" into one row and then
+    sorting by a fixed exchange list dropped CS.PA whenever a US listing of
+    the same short name ranked higher than Paris. An exact name match stays
+    ahead of a name that merely starts with the query (Axalta).
+    """
+    q = str(query or "").strip()
+    q_symbol = q.upper()
+    q_name = _norm_name(q)
+    candidates = []
+    seen_symbols = set()
+    for raw in quotes or []:
+        if not isinstance(raw, dict):
+            continue
+        symbol = str(raw.get("symbol") or "").strip()
+        if not symbol:
+            continue
+        key = symbol.upper()
+        if key in seen_symbols:
+            continue
+        seen_symbols.add(key)
+        name = raw.get("shortname") or raw.get("longname") or symbol
+        name = name if isinstance(name, str) else symbol
+        exchange = raw.get("exchange") or ""
+        exchange = exchange if isinstance(exchange, str) else ""
+        sector = raw.get("sector") or ""
+        industry = raw.get("industry") or ""
+        sector = sector if isinstance(sector, str) else ""
+        industry = industry if isinstance(industry, str) else ""
+        norm = _norm_name(name)
+        exact_symbol = key == q_symbol
+        exact_name = bool(q_name) and norm == q_name
+        starts = bool(q_name) and norm.startswith(q_name)
+        score = raw.get("score")
+        try:
+            score = float(score)
+            if score != score:
+                score = 0.0
+        except (TypeError, ValueError):
+            score = 0.0
+        candidates.append({
+            "symbol": symbol,
+            "name": name,
+            "exchange": exchange,
+            "sector": sector,
+            "industry": industry,
+            "_rank": (
+                0 if exact_symbol else 1,
+                0 if exact_name else (1 if starts else 2),
+                -score,
+                _exch_rank(exchange),
+                key,
+            ),
+        })
+    candidates.sort(key=lambda item: item["_rank"])
+    rows = []
+    for item in candidates[:6]:
+        item = dict(item)
+        item.pop("_rank", None)
+        item["exchangeLabel"] = _EXCHANGE_LABEL.get(item["exchange"], item["exchange"])
+        rows.append(item)
+    return rows
 
 
 @app.get("/api/search")
@@ -905,43 +983,7 @@ async def search_tickers(q: str):
     try:
         results = yf.Search(q)
         quotes = results.quotes or []
-
-        # Build candidate list
-        candidates = [
-            {
-                "symbol": r.get("symbol"),
-                "name": r.get("shortname") or r.get("longname") or r.get("symbol"),
-                "exchange": r.get("exchange", ""),
-                "sector": r.get("sector", ""),
-                "industry": r.get("industry", ""),
-            }
-            for r in quotes
-            if r.get("symbol")
-        ]
-
-        # Deduplicate by normalised company name, keeping highest-priority exchange
-        def _exch_rank(exch: str) -> int:
-            try:
-                return EXCHANGE_PRIORITY.index(exch)
-            except ValueError:
-                return len(EXCHANGE_PRIORITY)
-
-        seen: dict[str, dict] = {}
-        for c in candidates:
-            key = _norm_name(c["name"] or "")
-            if key not in seen or _exch_rank(c["exchange"]) < _exch_rank(seen[key]["exchange"]):
-                seen[key] = c
-
-        # Sort by exchange priority, then return up to 6
-        deduped = sorted(seen.values(), key=lambda c: _exch_rank(c["exchange"]))[:6]
-
-        return [
-            {
-                **c,
-                "exchangeLabel": _EXCHANGE_LABEL.get(c["exchange"], c["exchange"]),
-            }
-            for c in deduped
-        ]
+        return rank_search_quotes(quotes, q)
     except Exception:
         return []
 
@@ -1032,6 +1074,7 @@ def _load_quote_bundle(symbol, fresh):
         ("dividends", lambda: cached_dividends(symbol, fresh=fresh)),
         ("prices", lambda: cached_monthly_prices(symbol, fresh=fresh)),
         ("financials", lambda: cached_financials(symbol, fresh=fresh)),
+        ("balance", lambda: cached_balance_sheet(symbol, fresh=fresh)),
     ]
     return _run_side_by_side(jobs)
 
@@ -1095,7 +1138,10 @@ def _build_analysis(ticker: str, settings=None, fresh: bool = False, include_his
             yield_samples = []
         try:
             pe_points = historical_pe_points(
-                price_rows, annual_eps_points(loaded.get("financials")), as_of, years=10,
+                price_rows,
+                annual_eps_points(loaded.get("financials"), loaded.get("balance")),
+                as_of,
+                years=10,
             )
         except Exception:
             pe_points = []
@@ -1349,6 +1395,41 @@ def _unique_symbols(symbols) -> list:
     return ordered
 
 
+def _json_value(value):
+    """A JSON value. NaN and infinity become null so one bad figure cannot abort a refresh."""
+    if isinstance(value, bool) or value is None:
+        return value
+    if isinstance(value, str):
+        return value
+    if isinstance(value, int) and not isinstance(value, bool):
+        return value
+    if isinstance(value, float):
+        if math.isnan(value) or math.isinf(value):
+            return None
+        return value
+    if isinstance(value, dict):
+        return {str(key): _json_value(item) for key, item in value.items()}
+    if isinstance(value, (list, tuple)):
+        return [_json_value(item) for item in value]
+    item = getattr(value, "item", None)
+    if callable(item):
+        try:
+            return _json_value(item())
+        except Exception:
+            return None
+    try:
+        number = float(value)
+    except (TypeError, ValueError):
+        return str(value)
+    if math.isnan(number) or math.isinf(number):
+        return None
+    return number
+
+
+def _json_line(payload) -> str:
+    return json.dumps(_json_value(payload), separators=(",", ":"), allow_nan=False)
+
+
 def _error_text(exc) -> str:
     detail = getattr(exc, "detail", None)
     if isinstance(detail, str) and detail:
@@ -1409,7 +1490,15 @@ async def watchlist_batch(body: WatchlistBatch):
 
     async def ndjson():
         async for item in iter_watchlist_rows(body.symbols, fresh=body.fresh, settings=settings):
-            yield json.dumps(item, separators=(",", ":")) + "\n"
+            try:
+                yield _json_line(item) + "\n"
+            except Exception:
+                symbol = item.get("symbol") if isinstance(item, dict) else ""
+                yield json.dumps({
+                    "symbol": symbol,
+                    "ok": False,
+                    "error": "Could not read this ticker.",
+                }, separators=(",", ":")) + "\n"
 
     return StreamingResponse(
         ndjson(),
@@ -2233,15 +2322,40 @@ _EPS_SHARES_LABELS = (
 )
 
 
-def annual_eps_points(frame):
+def _shares_by_year(*frames):
+    """Share count by fiscal year, from the income statement or the balance sheet.
+
+    Some companies, including insurers, publish net income without an EPS line.
+    The share count is then on the balance sheet.
+    """
+    found = {}
+    labels = _EPS_SHARES_LABELS + ("Share Issued",)
+    for frame in frames:
+        if frame is None or getattr(frame, "empty", True):
+            continue
+        for column in _statement_columns(frame):
+            when = _column_time(column)
+            if when == datetime.datetime.min or when.year in found:
+                continue
+            for label in labels:
+                candidate = _statement_value(frame, (label,), column)
+                if candidate is not None and candidate > 0:
+                    found[when.year] = candidate
+                    break
+    return found
+
+
+def annual_eps_points(frame, shares_frame=None):
     """Fiscal-year EPS from an income statement. Empty when the frame is missing.
 
-    Prefer the EPS line. Otherwise net income divided by diluted shares.
-    Negative EPS is kept so the caller can see the year and skip it.
+    Prefer the EPS line. Otherwise net income divided by the share count for
+    that year. The share count may be on the income statement or the balance
+    sheet. Negative EPS is kept so the caller can see the year and skip it.
     """
     points = []
     if frame is None or getattr(frame, "empty", True):
         return points
+    shares = _shares_by_year(frame, shares_frame)
     for column in _statement_columns(frame):
         when = _column_time(column)
         if when == datetime.datetime.min:
@@ -2257,14 +2371,9 @@ def annual_eps_points(frame):
                 net = _statement_value(frame, (label,), column)
                 if net is not None:
                     break
-            shares = None
-            for label in _EPS_SHARES_LABELS:
-                candidate = _statement_value(frame, (label,), column)
-                if candidate is not None and candidate > 0:
-                    shares = candidate
-                    break
-            if net is not None and shares:
-                eps = net / shares
+            count = shares.get(when.year)
+            if net is not None and count:
+                eps = net / count
         if eps is None:
             continue
         points.append({"date": when.date().isoformat(), "eps": float(eps)})

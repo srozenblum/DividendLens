@@ -457,12 +457,26 @@ function mapSector(sector, industry, ticker) {
 // ===== Watchlist storage =====
 
 function getWatchlist() {
-  try { return JSON.parse(localStorage.getItem('wl') || '[]'); }
-  catch { return []; }
+  try {
+    const parsed = JSON.parse(localStorage.getItem('wl') || '[]');
+    return Array.isArray(parsed) ? parsed : [];
+  } catch {
+    return [];
+  }
 }
 
-function saveWatchlist(wl) {
-  localStorage.setItem('wl', JSON.stringify(wl));
+function saveWatchlist(wl, options) {
+  const next = Array.isArray(wl) ? wl : [];
+  const raw = localStorage.getItem('wl');
+  // A settings change or a failed read must not replace a saved list with nothing.
+  if (!next.length) {
+    let existing = null;
+    try { existing = raw ? JSON.parse(raw) : []; }
+    catch { return; }
+    if (!Array.isArray(existing)) return;
+    if (existing.length && !(options && options.allowEmpty)) return;
+  }
+  localStorage.setItem('wl', JSON.stringify(next));
 }
 
 function isInWatchlist(symbol) {
@@ -521,7 +535,7 @@ function addToWatchlist(symbol, name, sector, industry, recommendation, divYield
 }
 
 function removeFromWatchlist(symbol) {
-  saveWatchlist(getWatchlist().filter(i => i.symbol !== symbol));
+  saveWatchlist(getWatchlist().filter(i => i.symbol !== symbol), { allowEmpty: true });
   saveRecHistory(pruneRecommendationHistory(readRecHistory(), getWatchlist().map(i => i.symbol)));
   if (currentView === 'watchlist') renderWatchlistTable();
   syncWlBtn();
@@ -739,6 +753,7 @@ function renderWatchlistTable() {
   };
 
   const rows = filtered.map(item => {
+    try {
     const recKey = itemRecommendation(item);
     const rb     = REC_BADGE_CFG[recKey];
     const sector = mapSector(item.sector, item.industry || '', item.symbol);
@@ -764,6 +779,10 @@ function renderWatchlistTable() {
       `</div></td>` +
       `</tr>`
     );
+    } catch (err) {
+      const symbol = item && item.symbol ? String(item.symbol) : '';
+      return `<tr><td>${esc(symbol)}</td><td colspan="8">Could not read this row. The saved entry is unchanged.</td></tr>`;
+    }
   }).join('');
 
   container.innerHTML =
