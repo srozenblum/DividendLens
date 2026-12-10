@@ -875,7 +875,7 @@ body.has-results .results-state { display: block; }
 .rec-block.avoid_overvalued   .rec-text { color: var(--red);    }
 .rec-block.avoid_no_dividends .rec-text { color: var(--orange); }
 .rec-block.insufficient_data  .rec-text { color: var(--gray);   }
-.rec-block.fails_filter       .rec-text,
+.rec-block.fails_filter       .rec-text { color: var(--text); }
 .rec-block.fails_filter       .rec-summary { color: var(--text-secondary); }
 .rec-block.fails_filter {
   background: var(--bg-card-hover);
@@ -954,6 +954,7 @@ body.has-results .results-state { display: block; }
 }
 tr.row-fails-filter td { color: var(--text-muted); }
 tr.row-fails-filter .wl-ticker { color: var(--text-muted); }
+tr.row-fails-filter .rec-pill { color: var(--text); }
 .see-details, .wl-details {
   margin: 8px 0 16px;
   background: var(--bg-card);
