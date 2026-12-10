@@ -135,20 +135,26 @@ const REC_BADGE_CFG = {
 const SECTOR_ORDER = [
   'Water',
   'Food & Beverages',
+  'Restaurants',
   'Automobiles & Luxury',
   'Infrastructure & Highways',
   'Banks',
+  'Payments',
+  'Asset Management',
+  'Insurance',
+  'Financial Services',
   'Construction',
   'Consumer Staples',
+  'Consumer Cyclical',
   'Retail & Distribution',
   'Utilities & Electric',
   'Oil & Gas',
   'Pharmaceuticals',
   'Biotech & Healthtech',
-  'Insurance',
   'Holdings & Conglomerates',
   'Industrials',
   'Real Estate',
+  'Basic Materials',
   'Chemicals',
   'Technology',
   'Telecommunications',
@@ -434,38 +440,56 @@ function updateWlBadge() {
 // ===== Sector mapping =====
 
 function mapSector(sector, industry, ticker) {
-  const sec = (sector  || '').toLowerCase();
-  const ind = (industry || '').toLowerCase();
+  const sec = (sector || '').trim().toLowerCase();
+  const ind = (industry || '').trim().toLowerCase();
 
   if ((ticker || '').toUpperCase() === 'RACE') return 'Automobiles & Luxury';
 
-  if (sec.includes('utilities') && ind.includes('water')) return 'Water';
-  if (/food|beverage|brewery|distillery|agricultural/.test(ind)) return 'Food & Beverages';
-  if (/auto|vehicle|motor|luxury/.test(ind)) return 'Automobiles & Luxury';
-  if (/airport|highway|port|railroad|infrastructure|engineering & construction/.test(ind)) return 'Infrastructure & Highways';
-  if (sec.includes('industrials') && ind.includes('construction')) return 'Infrastructure & Highways';
-  if (/bank|savings|mortgage|credit/.test(ind)) return 'Banks';
-  if (ind.includes('construction')) return 'Construction';
-  if (sec.includes('consumer defensive') && !/food|beverage/.test(ind)) return 'Consumer Staples';
-  if (/household|personal|hygiene|cleaning|cosmetic/.test(ind)) return 'Consumer Staples';
-  if (/retail|distribution|department store|apparel|specialty retail|discount/.test(ind)) return 'Retail & Distribution';
-  if (sec.includes('utilities') && !ind.includes('water')) return 'Utilities & Electric';
-  if (/electric|power|renewable|nuclear/.test(ind)) return 'Utilities & Electric';
-  if (sec.includes('energy')) return 'Oil & Gas';
-  if (/oil|gas|petroleum|refin|pipeline/.test(ind)) return 'Oil & Gas';
-  if (/drug|pharmaceutical|generic|specialty chemical/.test(ind) && !/biotech|medical device/.test(ind)) return 'Pharmaceuticals';
-  if (/biotech|medical device|health information|diagnostics|genomics|life sciences/.test(ind)) return 'Biotech & Healthtech';
-  if (sec.includes('healthcare') && !/pharmaceutical|drug/.test(ind)) return 'Biotech & Healthtech';
+  // Industry first: it separates banks from card networks, and restaurants from staples.
+  if (/reit|real estate/.test(ind)) return 'Real Estate';
+  if (/credit services/.test(ind)) return 'Payments';
+  if (/asset management/.test(ind)) return 'Asset Management';
+  if (/banks|savings bank|mortgage finance/.test(ind)) return 'Banks';
   if (/insurance|reinsurance|surety/.test(ind)) return 'Insurance';
-  if (/conglomerate|holding|asset management|diversified/.test(ind)) return 'Holdings & Conglomerates';
-  if (sec.includes('industrials') || /machinery|aerospace|defense|electrical equipment|industrial/.test(ind)) return 'Industrials';
-  if (sec.includes('real estate') || /reit|property/.test(ind)) return 'Real Estate';
-  if (/chemical|specialty chemical|materials/.test(ind)) return 'Chemicals';
-  if (sec.includes('technology') || /software|semiconductor|hardware|internet|cloud|cyber/.test(ind)) return 'Technology';
-  if (sec.includes('communication services') && /telecom|wireless|broadband|cable|internet provider/.test(ind)) return 'Telecommunications';
-  if (sec.includes('communication services') && /media|entertainment|broadcasting|publishing|music|gaming|film|television|sports/.test(ind)) return 'Media & Entertainment';
+  if (/capital markets|financial data|financial conglomerate|shell companies/.test(ind)) return 'Financial Services';
+  if (/restaurant/.test(ind)) return 'Restaurants';
+  if (/beverage|brewer|winery|distill|confection|packaged food|farm product|food distribution/.test(ind)) return 'Food & Beverages';
+  if (/grocery|discount store|department store|apparel retail|internet retail|specialty retail|home improvement|footwear|pharmaceutical retailer/.test(ind)) return 'Retail & Distribution';
+  if (/household|personal product|tobacco/.test(ind)) return 'Consumer Staples';
+  if (/auto manufacturer|auto part|auto & truck|recreational vehicle|luxury good/.test(ind)) return 'Automobiles & Luxury';
+  if (/airport|engineering & construction|infrastructure operation|railroad|marine shipping|integrated freight/.test(ind)) return 'Infrastructure & Highways';
+  if (/residential construction|building products|building material/.test(ind)) return 'Construction';
+  if (/regulated water|water utilit/.test(ind)) return 'Water';
+  if (/drug manufacturer/.test(ind)) return 'Pharmaceuticals';
+  if (/biotech|diagnostic|medical device|medical instrument|health information|healthcare plan|medical care|medical distribution/.test(ind)) return 'Biotech & Healthtech';
+  if (/telecom/.test(ind)) return 'Telecommunications';
+  if (/broadcast|entertainment|publishing|gaming|advertising|internet content/.test(ind)) return 'Media & Entertainment';
+  if (/conglomerate/.test(ind)) return 'Holdings & Conglomerates';
+  if (/chemical|specialty chemical/.test(ind)) return 'Chemicals';
+  if (/gold|silver|copper|steel|aluminum|coking coal|lumber|paper|agricultural input|precious metal|industrial metal/.test(ind)) return 'Basic Materials';
+  if (/software|semiconductor|computer hardware|communication equipment|information technology|electronic component|consumer electronic|scientific & technical|solar/.test(ind)) return 'Technology';
+  if (/oil & gas|thermal coal|uranium/.test(ind)) return 'Oil & Gas';
+  if (/utilit|independent power/.test(ind)) return 'Utilities & Electric';
 
+  if (sec === 'basic materials') return 'Basic Materials';
+  if (sec === 'communication services') return 'Media & Entertainment';
+  if (sec === 'consumer cyclical') return 'Consumer Cyclical';
+  if (sec === 'consumer defensive') return 'Consumer Staples';
+  if (sec === 'energy') return 'Oil & Gas';
+  if (sec === 'financial services') return 'Financial Services';
+  if (sec === 'healthcare') return 'Biotech & Healthtech';
+  if (sec === 'industrials') return 'Industrials';
+  if (sec === 'real estate') return 'Real Estate';
+  if (sec === 'technology') return 'Technology';
+  if (sec === 'utilities') return 'Utilities & Electric';
+  if (sec) return sector.trim();
   return 'Other';
+}
+
+function failsFilterLabel(year) {
+  const n = Number(year);
+  if (Number.isFinite(n) && n >= 1900) return 'Cut dividend (' + Math.trunc(n) + ')';
+  return 'Fails filter';
 }
 
 
@@ -775,11 +799,14 @@ function renderWatchlistTable() {
     const sector = mapSector(item.sector, item.industry || '', item.symbol);
     const scored = item.hasScoreInputs === true ? scoreMetrics(Object.assign(inputsFromItem(item), getScoreSettings())) : null;
     const reason = scored && scored.reason ? scored.reason : '';
+    const cutYear = (scored && scored.dividendCutYear) || item.dividendCutYear || null;
+    const pillLabel = recKey === 'fails_filter' ? failsFilterLabel(cutYear) : (rb ? rb.label : '');
+    const failTip = recKey === 'fails_filter' ? (reason || 'Cut its dividend') : '';
     const rowCls = recKey === 'fails_filter' ? ' table-row-clickable row-fails-filter' : ' table-row-clickable';
     return (
-      `<tr class="${rowCls.trim()}" onclick="analyzeStock('${esc(item.symbol)}')">` +
+      `<tr class="${rowCls.trim()}"${failTip ? ` title="${esc(failTip)}"` : ''} onclick="analyzeStock('${esc(item.symbol)}')">` +
       `<td><span class="wl-ticker">${esc(item.symbol)}</span>${watchlistPriceHTML(item)}</td>` +
-      `<td class="rec-cell">${rb ? `<span class="rec-pill ${rb.cls}"${recKey === 'fails_filter' && reason ? ` data-tooltip="${esc(reason)}" aria-label="${esc(rb.label + '. ' + reason)}"` : ''}>${rb.label}</span>` : '—'}` +
+      `<td class="rec-cell">${rb ? `<span class="rec-pill ${rb.cls}"${failTip ? ` data-tooltip="${esc(failTip)}" aria-label="${esc(pillLabel + '. ' + failTip)}"` : ''}>${esc(pillLabel)}</span>` : '—'}` +
       `${recommendationChangeHTML(item.symbol)}</td>` +
       `<td class="cmp-cell">${metricWithDotHTML(item.divYield == null ? '—' : formatYieldPct(item.divYield), 'yield', scored)}</td>` +
       `<td class="cmp-cell">${metricWithDotHTML(item.per == null ? '—' : Number(item.per).toFixed(1) + 'x', 'pe', scored)}</td>` +
@@ -1720,7 +1747,11 @@ function updateAnalysisScoreDom(scores) {
   const icon = recEl.querySelector('.rec-icon');
   if (icon) icon.textContent = rec.icon;
   const text = recEl.querySelector('.rec-text');
-  if (text) text.textContent = rec.text;
+  if (text) text.textContent = scores.overallRecommendation === 'fails_filter'
+    ? failsFilterLabel(scores.dividendCutYear)
+    : rec.text;
+  if (scores.overallRecommendation === 'fails_filter') recEl.title = scores.reason || 'Cut its dividend';
+  else recEl.removeAttribute('title');
   const summary = document.getElementById('analysis-reason');
   if (summary) summary.textContent = buildRecSummary(scores);
   const yieldFigure = document.getElementById('analysis-yield-figure');
@@ -1892,10 +1923,10 @@ function renderResults(data) {
     `<div class="cmp-figure"><span class="cmp-caption">P/E</span><span class="cmp-num" id="analysis-pe-figure">${metricWithDotHTML(metrics.per == null ? '—' : Number(metrics.per).toFixed(1) + 'x', 'pe', scores)}</span></div>` +
     `</div>` +
 
-    `<div class="rec-block ${rec.cls}" id="analysis-rec">` +
+    `<div class="rec-block ${rec.cls}" id="analysis-rec"${scores.overallRecommendation === 'fails_filter' ? ` title="${esc(scores.reason || 'Cut its dividend')}"` : ''}>` +
     `<span class="rec-icon">${rec.icon}</span>` +
     `<div class="rec-main">` +
-    `<div class="rec-text">${rec.text}</div>` +
+    `<div class="rec-text">${esc(scores.overallRecommendation === 'fails_filter' ? failsFilterLabel(scores.dividendCutYear) : rec.text)}</div>` +
     `</div>` +
     `</div>` +
 
