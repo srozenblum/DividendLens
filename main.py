@@ -4,6 +4,7 @@ from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel, Field
 from typing import Optional
 import asyncio
+import random
 import threading
 import yfinance as yf
 import math
@@ -1450,6 +1451,31 @@ def _error_text(exc) -> str:
     return str(exc)
 
 
+# A cold start often gets an empty Yahoo payload or a rate limit. Try the
+# ticker again before telling the page it failed. The wait sits outside the
+# concurrency slot so other tickers can use it.
+WATCHLIST_FETCH_ATTEMPTS = 3
+
+
+def _watchlist_retry_delay(attempt):
+    """Seconds after a failed attempt. First wait is about 1s, then about 3s."""
+    base = 1.0 if attempt <= 0 else 3.0
+    return base + random.uniform(0, 0.25)
+
+
+def _watchlist_row_usable(data):
+    """True when the row has the fields the watchlist stores."""
+    if not isinstance(data, dict):
+        return False
+    if not str(data.get("ticker") or "").strip():
+        return False
+    metrics = data.get("metrics")
+    scores = data.get("scores")
+    if not isinstance(metrics, dict) or not isinstance(scores, dict):
+        return False
+    return bool(scores.get("overallRecommendation"))
+
+
 async def iter_watchlist_rows(symbols, min_yield: float = 4.0, max_per: float = 15.0, fresh: bool = False, settings=None):
     """Yield watchlist rows as each ticker finishes. Order is completion order."""
     if settings is None:
@@ -1461,14 +1487,23 @@ async def iter_watchlist_rows(symbols, min_yield: float = 4.0, max_per: float = 
     queue = asyncio.Queue()
 
     async def worker(symbol):
-        async with slot:
-            try:
-                data = await asyncio.to_thread(_watchlist_row, symbol, settings, fresh)
+        error = "Could not read this ticker."
+        for attempt in range(WATCHLIST_FETCH_ATTEMPTS):
+            async with slot:
+                try:
+                    data = await asyncio.to_thread(_watchlist_row, symbol, settings, fresh)
+                except HTTPException as exc:
+                    data = None
+                    error = _error_text(exc)
+                except Exception as exc:
+                    data = None
+                    error = str(exc) or error
+            if _watchlist_row_usable(data):
                 await queue.put({"symbol": symbol, "ok": True, "data": data})
-            except HTTPException as exc:
-                await queue.put({"symbol": symbol, "ok": False, "error": _error_text(exc)})
-            except Exception as exc:
-                await queue.put({"symbol": symbol, "ok": False, "error": str(exc)})
+                return
+            if attempt < WATCHLIST_FETCH_ATTEMPTS - 1:
+                await asyncio.sleep(_watchlist_retry_delay(attempt))
+        await queue.put({"symbol": symbol, "ok": False, "error": error})
 
     async def produce():
         try:
