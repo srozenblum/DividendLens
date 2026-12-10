@@ -1462,7 +1462,11 @@ function historyDotLabel(kind, scored) {
 }
 
 function metricWithDotHTML(valueText, kind, scored) {
-  const text = esc(valueText);
+  const adjusted = kind === 'pe' && scored && scored.epsStatus === 'adjusted';
+  const note = 'P/E ajustado: dato de Yahoo inconsistente';
+  const text = adjusted
+    ? `<span class="pe-adjusted" data-tooltip="${esc(note)}" aria-label="${esc(note)}">${esc(valueText)}</span>`
+    : esc(valueText);
   if (!scored) return text;
   const short = kind === 'pe' ? scored.peShort === true : scored.yieldShort === true;
   const state = kind === 'pe' ? scored.peState : scored.yieldState;

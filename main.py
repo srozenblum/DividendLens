@@ -511,7 +511,7 @@ def yield_comparison_line(current, average, state, years, short, pays):
 def pe_comparison_line(current, average, state, years, years_used, eps_status):
     if eps_status == "negative":
         return "P/E n/a · earnings are negative (worse)"
-    if eps_status != "ok" or current is None:
+    if eps_status not in ("ok", "adjusted") or current is None:
         return "P/E n/a · not available (worse)"
     shown = displayed_number(current, PER_DISPLAY_DECIMALS)
     if years_used is None or int(years_used) < MIN_PE_HISTORY_YEARS or average is None:
@@ -565,12 +565,37 @@ def valuation_reason(yield_state, pe_state, eps_status, pe_short):
     return "Yield and P/E are mixed versus their medians"
 
 
+def _eps_from_income(info):
+    """Earnings per share from net income and shares, in price-currency units.
+
+    None when the inputs are missing, the profit is not positive, or the
+    statement currency is not the price currency. A different currency is
+    left alone: converting it would need a fresh rate on every quote.
+    """
+    info = info or {}
+    net = safe_float(info.get("netIncomeToCommon"))
+    shares = safe_float(info.get("sharesOutstanding"))
+    if net is None or shares is None or shares <= 0 or net <= 0:
+        return None
+    financial = str(info.get("financialCurrency") or "").strip()
+    quoted = str(info.get("currency") or "").strip()
+    if not financial or not quoted:
+        return None
+    fin_major, fin_scale = major_currency(financial)
+    price_major, price_scale = major_currency(quoted)
+    if not fin_major or fin_major != price_major or fin_scale <= 0 or price_scale <= 0:
+        return None
+    return (net / shares) * (price_scale / fin_scale)
+
+
 def current_pe_status(info, price=None):
     """(eps status, trailing P/E). Negative or missing EPS is not a P/E.
 
     A positive trailing P/E with no EPS field is treated as positive earnings,
     because that is how some quote payloads arrive. A forward P/E does not
-    stand in for missing earnings.
+    stand in for missing earnings. When Yahoo's trailing EPS is more than
+    50% away from net income divided by shares, the P/E uses that calculation
+    and the status is "adjusted".
     """
     info = info or {}
     eps = safe_float(info.get("trailingEps"))
@@ -581,6 +606,16 @@ def current_pe_status(info, price=None):
         price = safe_float(info.get("currentPrice") or info.get("regularMarketPrice"))
     else:
         price = safe_float(price)
+    eps_calc = _eps_from_income(info)
+    if (
+        eps_calc is not None
+        and eps is not None
+        and eps > 0
+        and price is not None
+        and price > 0
+        and abs(eps - eps_calc) / eps_calc > 0.50
+    ):
+        return "adjusted", price / eps_calc
     if eps is not None and eps <= 0:
         return "negative", None
     if eps is not None and eps > 0:
@@ -650,9 +685,9 @@ def score_metrics(
         if eps_status is None:
             eps_status = "negative"
         per = None
-    if eps_status not in ("ok", "negative", "missing"):
+    if eps_status not in ("ok", "adjusted", "negative", "missing"):
         eps_status = "missing" if per is None else "ok"
-    if eps_status == "ok" and per is None:
+    if eps_status in ("ok", "adjusted") and per is None:
         eps_status = "missing"
 
     dividend_yield = safe_float(dividend_yield)
