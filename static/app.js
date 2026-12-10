@@ -1184,6 +1184,46 @@ async function readNdjson(body, onRow) {
   if (buf.trim()) onRow(JSON.parse(buf));
 }
 
+async function requestWatchlistRows(symbols, onItem) {
+  const res = await fetch('/api/watchlist', {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify(Object.assign({ symbols: symbols }, scoreSettingsPayload())),
+  });
+  if (!res.ok || !res.body) throw new Error('bad response');
+  await readNdjson(res.body, onItem);
+}
+
+async function refreshWatchlistPass(symbols, onProgress) {
+  const pending = new Set(symbols);
+  const failed = [];
+  const finishOne = (symbol, ok) => {
+    let key = symbol;
+    if (!pending.has(key)) {
+      const wanted = String(symbol || '').toUpperCase();
+      key = [...pending].find(item => String(item).toUpperCase() === wanted);
+    }
+    if (!key || !pending.has(key)) return false;
+    pending.delete(key);
+    if (!ok) failed.push(key);
+    if (onProgress) onProgress(symbols.length - pending.size, symbols.length);
+    return true;
+  };
+
+  try {
+    await requestWatchlistRows(symbols, (item) => {
+      const symbol = item && item.symbol;
+      const applied = !!(item && item.ok && applyWatchlistRefresh(symbol, item.data));
+      finishOne(symbol, applied);
+    });
+  } catch (_) {
+    // rows already written stay; the rest keep their previous values
+  }
+
+  for (const symbol of [...pending]) finishOne(symbol, false);
+  return failed;
+}
+
 async function refreshWatchlist() {
   const btn = document.getElementById('wl-refresh-btn');
   if (btn) btn.disabled = true;
@@ -1195,55 +1235,22 @@ async function refreshWatchlist() {
     return;
   }
 
-  let completed = 0;
   const total = wl.length;
-  const failed = [];
-  const pending = new Set(wl.map(i => i.symbol));
-  const updateBtn = () => {
-    if (btn) btn.textContent = `↻ Refreshing... (${completed}/${total})`;
+  const showProgress = (label, done, count) => {
+    if (btn) btn.textContent = `↻ ${label} (${done}/${count})`;
   };
-  updateBtn();
+  showProgress('Refreshing...', 0, total);
 
-  const finishOne = (symbol, ok) => {
-    let key = symbol;
-    if (!pending.has(key)) {
-      const wanted = String(symbol || '').toUpperCase();
-      key = [...pending].find(s => String(s).toUpperCase() === wanted);
-    }
-    if (!key || !pending.has(key)) return;
-    pending.delete(key);
-    if (!ok) failed.push(key);
-    completed++;
-    updateBtn();
-  };
-
-  try {
-    const res = await fetch('/api/watchlist', {
-      method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify(Object.assign({
-        symbols: wl.map(i => i.symbol),
-      }, scoreSettingsPayload())),
+  let failed = await refreshWatchlistPass(wl.map(item => item.symbol), (done, count) => {
+    showProgress('Refreshing...', done, count);
+  });
+  if (failed.length) {
+    showProgress('Retrying...', 0, failed.length);
+    await new Promise(resolve => setTimeout(resolve, 2000));
+    failed = await refreshWatchlistPass(failed, (done, count) => {
+      showProgress('Retrying...', done, count);
     });
-    if (!res.ok || !res.body) throw new Error('bad response');
-    await readNdjson(res.body, (item) => {
-      const symbol = item && item.symbol;
-      if (item && item.ok && applyWatchlistRefresh(symbol, item.data)) {
-        finishOne(symbol, true);
-      } else {
-        finishOne(symbol, false);
-      }
-    });
-  } catch (_) {
-    // rows already written stay; the rest keep their previous values
   }
-
-  for (const symbol of [...pending]) {
-    pending.delete(symbol);
-    failed.push(symbol);
-    completed++;
-  }
-  updateBtn();
 
   if (failed.length < total) {
     const d = new Date();
@@ -1252,7 +1259,8 @@ async function refreshWatchlist() {
     saveWlTimestamp(now);
     renderWlTimestamp();
   }
-  const failedOrdered = wl.filter(item => failed.includes(item.symbol)).map(item => item.symbol);
+  const failedSet = new Set(failed);
+  const failedOrdered = wl.filter(item => failedSet.has(item.symbol)).map(item => item.symbol);
   renderRefreshStatus(failedOrdered);
   if (btn) { btn.disabled = false; btn.textContent = '↻ Refresh'; }
 }
@@ -1454,7 +1462,11 @@ function historyDotLabel(kind, scored) {
 }
 
 function metricWithDotHTML(valueText, kind, scored) {
-  const text = esc(valueText);
+  const adjusted = kind === 'pe' && scored && scored.epsStatus === 'adjusted';
+  const note = 'P/E ajustado: dato de Yahoo inconsistente';
+  const text = adjusted
+    ? `<span class="pe-adjusted" data-tooltip="${esc(note)}" aria-label="${esc(note)}">${esc(valueText)}</span>`
+    : esc(valueText);
   if (!scored) return text;
   const short = kind === 'pe' ? scored.peShort === true : scored.yieldShort === true;
   const state = kind === 'pe' ? scored.peState : scored.yieldState;

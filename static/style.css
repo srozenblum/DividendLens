@@ -931,6 +931,10 @@ body.has-results .results-state { display: block; }
 .hist-dot-near { background: var(--text-muted); border-color: var(--text-muted); }
 .hist-dot-worse { background: var(--red); border-color: var(--red); }
 .hist-dot-short { background: transparent; border-color: var(--text-secondary); }
+.pe-adjusted {
+  border-bottom: 1px dotted var(--text-secondary);
+  cursor: help;
+}
 .detail-reason, .detail-line {
   margin: 0 0 6px;
   color: var(--text-secondary);

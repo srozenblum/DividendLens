@@ -342,7 +342,7 @@ function yieldComparisonLine(current, average, state, years, short, pays) {
 
 function peComparisonLine(current, average, state, years, yearsUsed, epsStatus) {
   if (epsStatus === 'negative') return 'P/E n/a · earnings are negative (worse)';
-  if (epsStatus !== 'ok' || current == null) return 'P/E n/a · not available (worse)';
+  if ((epsStatus !== 'ok' && epsStatus !== 'adjusted') || current == null) return 'P/E n/a · not available (worse)';
   const shown = displayedNumber(current, PER_DISPLAY_DECIMALS);
   if (yearsUsed == null || Number(yearsUsed) < MIN_PE_HISTORY_YEARS || average == null) {
     return 'P/E ' + shown.toFixed(1) + ' · not enough history (near)';
@@ -393,10 +393,10 @@ function scoreMetrics(input) {
     if (!epsStatus) epsStatus = 'negative';
     per = null;
   }
-  if (epsStatus !== 'ok' && epsStatus !== 'negative' && epsStatus !== 'missing') {
+  if (epsStatus !== 'ok' && epsStatus !== 'adjusted' && epsStatus !== 'negative' && epsStatus !== 'missing') {
     epsStatus = per == null ? 'missing' : 'ok';
   }
-  if (epsStatus === 'ok' && per == null) epsStatus = 'missing';
+  if ((epsStatus === 'ok' || epsStatus === 'adjusted') && per == null) epsStatus = 'missing';
 
   let yieldAverage = finiteNumber(src.yieldAverage != null ? src.yieldAverage : src.yield_average);
   let peAverage = finiteNumber(src.peAverage != null ? src.peAverage : src.pe_average);

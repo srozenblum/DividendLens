@@ -425,7 +425,12 @@ def test_batch_streams_each_symbol_and_reports_a_miss():
         main.yf.Ticker = Mixed
         yahoo_cache.yf.Ticker = Mixed
         yahoo_cache.clear_market_cache()
-        rows = asyncio.run(collect())
+        original_delay = main._watchlist_retry_delay
+        main._watchlist_retry_delay = lambda attempt: 0
+        try:
+            rows = asyncio.run(collect())
+        finally:
+            main._watchlist_retry_delay = original_delay
         by_symbol = {row["symbol"]: row for row in rows}
         assert set(by_symbol) == {"vz", "NOPE"}
         assert by_symbol["vz"]["ok"] is True
