@@ -28,10 +28,8 @@ const METRICS = [
   { key: 'payoutRatio',   label: 'Payout Ratio',  scoreKey: 'payoutScore', fmt: v => v.toFixed(1) + '%', tooltip: 'The percentage of earnings paid out as dividends. Between 40–60% is ideal — enough reward for shareholders while keeping money to grow. Above 80% may be unsustainable long-term.' },
 ];
 
-const YIELD_FORWARD_TOOLTIP = 'The latest dividend, annualised, divided by the current price. The recommendation compares this yield with the company\'s own average.';
 const METHOD_TOOLTIP = 'Buy when the yield and the P/E look attractive versus this company\'s own median, and do not sell. The dot is green when the figure is better than that median, grey when it is close, and red when it is worse. A hollow dot means there is not enough history. A dividend cut fails the filter. Other figures are under See details.';
 const YIELD_TRAILING_TOOLTIP = 'The sum of dividends paid over the last 12 months, divided by the current price. This is the figure brokers such as Revolut usually show.';
-const YIELD_COLUMN_TOOLTIP = YIELD_FORWARD_TOOLTIP + ' The trailing 12-month yield for each row is in the info tip on that cell, and on the analysis page.';
 const DEBT_UNUSED_TOOLTIP = 'Debt/EBITDA is not used in the recommendation for banks and insurers. EBITDA is not a meaningful measure of a bank or an insurer, so this ratio does not change the label.';
 const BOOK_UNUSED_TOOLTIP = 'Price/Book is not used in the recommendation for banks and insurers. The label uses the forward yield, P/E, and a dividend cut when there is one.';
 
@@ -107,20 +105,6 @@ const TREND_CFG = {
   insufficient_data: { icon: '⚠',  label: 'Limited history',   cls: 's-gray'  },
 };
 
-const WL_TREND_CFG = {
-  growing:           { icon: '↑', label: 'Growing',  color: 'var(--trend-growing)' },
-  stable:            { icon: '→', label: 'Stable',   color: 'var(--trend-stable)' },
-  declining:         { icon: '↓', label: 'Declining', color: 'var(--trend-declining)' },
-  insufficient_data: { icon: '?', label: 'Limited',  color: 'var(--trend-limited)' },
-};
-
-const DIVIDEND_MINI_TREND = {
-  growing:           { text: '↑ Growing',        color: 'var(--trend-growing)' },
-  stable:            { text: '→ Stable',          color: 'var(--trend-stable)' },
-  declining:         { text: '↓ Declining',       color: 'var(--trend-declining)' },
-  insufficient_data: { text: '? Limited history', color: 'var(--trend-limited)' },
-};
-
 const REC_BADGE_CFG = {
   strong_buy:         { label: 'Strong Buy',    cls: 'rp-strong-buy'         },
   buy:                { label: 'Buy',           cls: 'rp-buy'                },
@@ -165,14 +149,6 @@ const SECTOR_ORDER = [
 
 // ===== Settings =====
 
-function snapSetting(value, min, max, step, fallback) {
-  const n = parseFloat(value);
-  if (!Number.isFinite(n)) return fallback;
-  const clamped = Math.min(max, Math.max(min, n));
-  const steps = Math.round((clamped - min) / step);
-  return Math.round((min + steps * step) * 1000) / 1000;
-}
-
 function readStoredNumber(key, fallback) {
   const raw = localStorage.getItem(key);
   if (raw == null || raw === '') return fallback;
@@ -201,14 +177,6 @@ function scoreSettingsPayload() {
     average_years: String(settings.averageYears),
     cut_lookback_years: String(settings.cutLookbackYears),
   };
-}
-
-function getMinYield() {
-  return getScoreSettings().yieldFloor;
-}
-
-function getMaxPer() {
-  return 15;
 }
 
 const BASE_CURRENCIES = ['EUR', 'AUD', 'USD', 'GBP'];
@@ -717,13 +685,6 @@ function syncWlBtn() {
   btn.title       = inList ? 'Remove from watchlist' : 'Add to watchlist';
 }
 
-// Legacy shim called by refresh flow
-function renderWatchlist() {
-  if (currentView === 'watchlist') renderWatchlistTable();
-  updateWlBadge();
-}
-
-
 // ===== Watchlist Table =====
 
 let wlSort = { col: null, dir: 1 };
@@ -894,60 +855,8 @@ function setWlSort(col) {
   renderWatchlistTable();
 }
 
-function metricTooltip(key) {
-  const metric = METRICS.find(item => item.key === key);
-  return metric ? metric.tooltip : '';
-}
-
-function forwardYieldTooltip(item) {
-  const parts = [
-    YIELD_FORWARD_TOOLTIP,
-    'Trailing 12-month yield: ' + formatYieldPct(item && item.trailingDivYield) + '. ' + YIELD_TRAILING_TOOLTIP,
-  ];
-  const gap = yieldGapNote(item && item.yieldComparison);
-  if (gap) parts.push(gap.label + '. ' + gap.tooltip);
-  return parts.join(' ');
-}
-
 function ratioUnusedTooltip(key) {
   return key === 'priceToBook' ? BOOK_UNUSED_TOOLTIP : DEBT_UNUSED_TOOLTIP;
-}
-
-function ratioCellHTML(item, key, fmt) {
-  const raw = item ? item[key] : null;
-  const number = raw == null ? null : Number(raw);
-  const text = number != null && Number.isFinite(number) ? fmt(number) : '—';
-  const excluded = ratiosExcludedFromScore(item && item.sector, item && item.industry).includes(key);
-  if (!excluded) return `<td>${text}</td>`;
-  return (
-    `<td class="ratio-unused">` +
-    `<span class="ratio-unused-value" data-tooltip="${esc(ratioUnusedTooltip(key))}" onclick="event.stopPropagation()">${text}</span>` +
-    `</td>`
-  );
-}
-
-function historyMetricsText(metrics) {
-  if (!metrics) return '';
-  const parts = [];
-  if (metrics.forwardYield != null) parts.push('Yield ' + Number(metrics.forwardYield).toFixed(2) + '%');
-  if (metrics.per != null) parts.push('P/E ' + Number(metrics.per).toFixed(1) + 'x');
-  if (metrics.minYield != null) {
-    const minYield = Number(metrics.minYield);
-    parts.push('min yield ' + (Number.isInteger(minYield) ? minYield.toFixed(1) : String(minYield)) + '%');
-  }
-  if (metrics.maxPer != null) {
-    const maxPer = Number(metrics.maxPer);
-    parts.push('max P/E ' + (Number.isInteger(maxPer) ? String(maxPer) : String(maxPer)) + 'x');
-  }
-  if (metrics.dividendCut === true) parts.push('dividend cut');
-  return parts.join(' · ');
-}
-
-function historyArrow(from, to) {
-  const before = RECOMMENDATION_ORDER[from];
-  const after = RECOMMENDATION_ORDER[to];
-  if (before == null || after == null || before === after) return '→';
-  return after < before ? '↗' : '↘';
 }
 
 function recommendationChangeHTML(symbol) {
@@ -979,14 +888,6 @@ function toggleWatchDetails(button) {
   const open = detail.classList.toggle('hidden') === false;
   button.setAttribute('aria-expanded', open ? 'true' : 'false');
   button.textContent = open ? 'Hide details' : 'See details';
-}
-
-function toggleRecHistory(button) {
-  if (!button) return;
-  const pop = button.parentElement && button.parentElement.querySelector('.rec-history-pop');
-  if (!pop) return;
-  const open = pop.classList.toggle('hidden') === false;
-  button.setAttribute('aria-expanded', open ? 'true' : 'false');
 }
 
 function recommendationHistorySectionHTML(symbol) {
@@ -1309,16 +1210,20 @@ async function searchStocks(q, token) {
   } catch { hideSugg(); }
 }
 
-function renderSugg(results) {
-  const el = document.getElementById('suggestions');
-  if (!results.length) { hideSugg(); return; }
-  el.innerHTML = results.map(r =>
-    `<div class="suggestion-item" onclick="selectSugg('${esc(r.symbol)}')">` +
+function suggestionItemsHTML(results, click) {
+  return results.map(r =>
+    `<div class="suggestion-item" onclick="${click(r)}">` +
     `<span class="sug-ticker">${esc(r.symbol)}</span>` +
     `<span class="sug-name">${esc(r.name || '')}</span>` +
     `<span class="sug-exchange">${esc(r.exchangeLabel || r.exchange || '')}</span>` +
     `</div>`
   ).join('');
+}
+
+function renderSugg(results) {
+  const el = document.getElementById('suggestions');
+  if (!results.length) { hideSugg(); return; }
+  el.innerHTML = suggestionItemsHTML(results, r => `selectSugg('${esc(r.symbol)}')`);
   el.classList.remove('hidden');
 }
 
@@ -1347,13 +1252,7 @@ async function searchNavStocks(q, token) {
 function renderNavSugg(results) {
   const el = document.getElementById('nav-suggestions');
   if (!results.length) { hideNavSugg(); return; }
-  el.innerHTML = results.map(r =>
-    `<div class="suggestion-item" onclick="selectNavSugg('${esc(r.symbol)}')">` +
-    `<span class="sug-ticker">${esc(r.symbol)}</span>` +
-    `<span class="sug-name">${esc(r.name || '')}</span>` +
-    `<span class="sug-exchange">${esc(r.exchangeLabel || r.exchange || '')}</span>` +
-    `</div>`
-  ).join('');
+  el.innerHTML = suggestionItemsHTML(results, r => `selectNavSugg('${esc(r.symbol)}')`);
   el.classList.remove('hidden');
 }
 
@@ -1381,13 +1280,9 @@ async function searchModalStocks(q) {
 function renderModalSugg(results) {
   const el = document.getElementById('modal-suggestions');
   if (!results.length) { hideModalSugg(); return; }
-  el.innerHTML = results.map(r =>
-    `<div class="suggestion-item" onclick="selectModalSugg('${esc(r.symbol)}','${esc(r.name || '')}','${esc(r.sector || '')}','${esc(r.industry || '')}')">` +
-    `<span class="sug-ticker">${esc(r.symbol)}</span>` +
-    `<span class="sug-name">${esc(r.name || '')}</span>` +
-    `<span class="sug-exchange">${esc(r.exchangeLabel || r.exchange || '')}</span>` +
-    `</div>`
-  ).join('');
+  el.innerHTML = suggestionItemsHTML(results, r =>
+    `selectModalSugg('${esc(r.symbol)}','${esc(r.name || '')}','${esc(r.sector || '')}','${esc(r.industry || '')}')`
+  );
   el.classList.remove('hidden');
 }
 
@@ -1497,13 +1392,6 @@ function metricWithDotHTML(valueText, kind, scored) {
   return text + `<span class="hist-dot hist-dot-${cls}" role="img" aria-label="${esc(label)}" data-tooltip="${esc(label)}"></span>`;
 }
 
-function comparisonCellHTML(scored, which) {
-  if (!scored) return '—';
-  const line = which === 'pe' ? scored.peLine : scored.yieldLine;
-  if (!line) return '—';
-  return esc(line);
-}
-
 function detailValue(value) {
   return value == null || value === '' ? '—' : String(value);
 }
@@ -1585,50 +1473,6 @@ function formatCagr(value) {
   return sign + n.toFixed(2) + '%';
 }
 
-function sustainabilityInput(data) {
-  const s = (data && data.scoringInputs) || {};
-  const m = (data && data.metrics) || {};
-  const pick = key => (s[key] !== undefined ? s[key] : m[key]);
-  return {
-    sector: s.sector !== undefined ? s.sector : ((data && data.sector) || ''),
-    industry: s.industry !== undefined ? s.industry : ((data && data.industry) || ''),
-    fcfPayout: pick('fcfPayout'),
-    fcfDeficit: pick('fcfDeficit') === true,
-    dividendCutRecent: pick('dividendCutRecent') === true,
-  };
-}
-
-function sustainabilityWarningText(facts) {
-  const parts = [];
-  if (facts.fcfDeficit) {
-    parts.push(facts.basis === 'ffo'
-      ? 'Dividends were paid while funds from operations were negative.'
-      : 'Dividends were paid while free cash flow was negative.');
-  } else if (facts.fcfHigh) {
-    const name = facts.basis === 'ffo' ? 'FFO payout' : 'FCF payout';
-    const shown = facts.fcfPayout == null ? '' : ' (' + Number(facts.fcfPayout).toFixed(0) + '%)';
-    parts.push(name + shown + ' is above 100%, so the dividend is not covered by cash.');
-  }
-  if (facts.dividendCut) {
-    parts.push('The regular dividend was cut in the last 5 complete years.');
-  }
-  return parts.join(' ');
-}
-
-function watchlistWarningHTML(item) {
-  if (!item || item.hasScoreInputs !== true) return '';
-  const facts = sustainabilityFacts({
-    sector: item.sector,
-    industry: item.industry,
-    fcfPayout: item.fcfPayout,
-    fcfDeficit: item.fcfDeficit,
-    dividendCutRecent: item.dividendCutRecent,
-  });
-  if (!facts.warning) return '';
-  const text = sustainabilityWarningText(facts) || 'Dividend sustainability warning.';
-  return `<span class="wl-warn-badge" data-tooltip="${esc(text)}" onclick="event.stopPropagation()" aria-label="Dividend sustainability warning">⚠</span>`;
-}
-
 function fcfPayoutCard(metrics) {
   const basis = metrics && metrics.fcfPayoutBasis;
   const label = basis === 'ffo' ? 'FFO Payout' : 'FCF Payout';
@@ -1663,75 +1507,8 @@ function cagrBadge(value) {
   return { label: 'Flat', cls: 's-yellow' };
 }
 
-function sustainabilityCardHTML(label, value, tooltip, badge) {
-  const na = value === 'n/a';
-  return (
-    `<div class="metric-card">` +
-    `<span class="info-icon" data-tooltip="${esc(tooltip)}">ⓘ</span>` +
-    `<div class="m-label">${esc(label)}</div>` +
-    `<div class="m-value${na ? ' na' : ''}">${esc(value)}</div>` +
-    `<span class="score-badge ${badge.cls}">${esc(badge.label)}</span>` +
-    `</div>`
-  );
-}
-
-function sustainabilitySectionHTML(metrics) {
-  const source = metrics || {};
-  const payout = fcfPayoutCard(source);
-  const paid = yearsBadge(source.yearsDividendPaid, 'None', 'Paid');
-  const raised = yearsBadge(source.yearsDividendRaised, 'Flat', 'Raised');
-  const cagr = cagrBadge(source.dividendCagr5y);
-  return (
-    `<div class="sustain-block">` +
-    `<div class="sustain-heading">Dividend sustainability</div>` +
-    `<div class="metrics-grid sustainability-grid">` +
-    sustainabilityCardHTML(payout.label, payout.value, payout.tooltip, payout.badge) +
-    sustainabilityCardHTML('Years Paid', formatSustainYears(source.yearsDividendPaid), YEARS_PAID_TOOLTIP, paid) +
-    sustainabilityCardHTML('Years Raised', formatSustainYears(source.yearsDividendRaised), YEARS_RAISED_TOOLTIP, raised) +
-    sustainabilityCardHTML('5Y Div. CAGR', formatCagr(source.dividendCagr5y), CAGR_TOOLTIP, cagr) +
-    `</div></div>`
-  );
-}
-
 function yieldTipIcon(text) {
   return `<span class="info-icon info-icon-inline" data-tooltip="${esc(text)}" onclick="event.stopPropagation()">ⓘ</span>`;
-}
-
-function yieldGapNote(comparison) {
-  if (!comparison || !comparison.material) return null;
-  const special = !!comparison.possibleSpecialDividend;
-  if (comparison.direction === 'forward_higher') {
-    return {
-      label: 'Possible raise',
-      tooltip: special
-        ? 'The forward yield is higher, so the dividend has likely been raised. There is also one payment much larger than the others, which could be a special dividend.'
-        : 'The forward yield is higher than the trailing 12-month yield. The company has likely raised the dividend, and that increase is not yet in the full year of payments.',
-    };
-  }
-  if (comparison.direction === 'trailing_higher') {
-    if (special) {
-      return {
-        label: 'Possible cut or special',
-        tooltip: 'The trailing 12-month yield is higher. One payment is unusually large and could be a special dividend, or the company has cut the dividend.',
-      };
-    }
-    return {
-      label: 'Possible cut',
-      tooltip: 'The trailing 12-month yield is higher than the forward yield. The company has likely cut the dividend.',
-    };
-  }
-  return null;
-}
-
-function yieldGapHTML(comparison) {
-  const note = yieldGapNote(comparison);
-  if (!note) return '';
-  return `<div class="yield-gap-note">${esc(note.label)} <span class="info-icon info-icon-inline" data-tooltip="${esc(note.tooltip)}" onclick="event.stopPropagation()">ⓘ</span></div>`;
-}
-
-function renderTrendBadge(trend) {
-  const cfg = TREND_CFG[trend] || TREND_CFG.insufficient_data;
-  return `<span class="score-badge trend-badge ${cfg.cls}">${cfg.icon} ${cfg.label}</span>`;
 }
 
 function updateAnalysisScoreDom(scores) {
@@ -1764,15 +1541,6 @@ function updateAnalysisScoreDom(scores) {
   if (yieldLine) yieldLine.innerHTML = comparisonLineHTML(scores.yieldLine, 'yield', scores);
   if (peLine) peLine.innerHTML = comparisonLineHTML(scores.peLine, 'pe', scores);
   attachTooltipListeners();
-  const root = document.getElementById('results-content');
-  if (!root) return;
-  for (const key of ['perScore', 'yieldScore', 'debtScore', 'bookScore', 'payoutScore']) {
-    const badge = root.querySelector(`[data-score-key="${key}"]`);
-    if (!badge) continue;
-    const cfg = (SCORE_CFG[key] || {})[scores[key]] || { label: scores[key] || 'N/A', cls: 's-gray' };
-    badge.className = 'score-badge ' + cfg.cls;
-    badge.textContent = cfg.label;
-  }
 }
 
 function comparisonDisplayLine(line) {
@@ -2590,30 +2358,6 @@ function renderPortfolioCompanySummary(portfolio) {
 
 // ===== Portfolio Dividends Received =====
 
-function _dividendsSectionShell() {
-  return (
-    `<div class="section-title-row">` +
-    `<h3 class="section-title">Dividends Received</h3>` +
-    `</div>` +
-    `<p class="dividends-section-note">Each payment uses the shares held before that ex-dividend date. Later purchases and sales do not change payments already received.</p>`
-  );
-}
-
-function _dividendsSkeleton(count) {
-  const rows = Array(Math.min(count, 6)).fill(0).map(() =>
-    `<tr>` + Array(6).fill(`<td><div class="skeleton-cell"></div></td>`).join('') + `</tr>`
-  ).join('');
-  return (
-    `<div class="table-wrap"><table class="data-table">` +
-    `<thead><tr>` +
-    `<th>Ticker</th><th>Company</th><th>Shares</th>` +
-    `<th>Total Received</th><th>Last Payment</th><th>Payments Count</th>` +
-    `</tr></thead>` +
-    `<tbody>${rows}</tbody>` +
-    `</table></div>`
-  );
-}
-
 function classifyDividend(pmt, today) {
   const pay = pmt && pmt.payDate ? String(pmt.payDate).slice(0, 10) : '';
   if (/^\d{4}-\d{2}-\d{2}$/.test(pay)) return pay <= today ? 'received' : 'pending';
@@ -2732,18 +2476,21 @@ function dividendMoneyTotals(payments, fxRates) {
   };
 }
 
-async function fetchFxRates(currencies) {
+async function fetchFxPayload(currencies) {
   const codes = [...new Set((currencies || []).map(code => String(code || '').trim()).filter(Boolean))];
-  if (!codes.length) return {};
-  try {
-    const base = getBaseCurrency();
-    const res = await fetch('/api/fx?currencies=' + encodeURIComponent(codes.join(',')) + '&quote=' + encodeURIComponent(base));
-    if (!res.ok) throw new Error('fx');
-    const payload = await res.json();
-    return payload && payload.rates ? payload.rates : {};
-  } catch (_) {
-    return {};
-  }
+  if (!codes.length) return { rates: {}, missing: [] };
+  const res = await fetch('/api/fx?currencies=' + encodeURIComponent(codes.join(',')) + '&quote=' + encodeURIComponent(getBaseCurrency()));
+  if (!res.ok) throw new Error('fx');
+  const payload = await res.json();
+  return {
+    rates: payload && payload.rates ? payload.rates : {},
+    missing: payload && Array.isArray(payload.missing) ? payload.missing : [],
+  };
+}
+
+async function fetchFxRates(currencies) {
+  try { return (await fetchFxPayload(currencies)).rates; }
+  catch (_) { return {}; }
 }
 
 function needsFx(currency, base) {
@@ -3674,11 +3421,9 @@ async function refreshPortfolioIncome(force) {
     }
     let rates = {};
     if (currencies.length) {
-      const fxRes = await fetch('/api/fx?currencies=' + encodeURIComponent(currencies.join(',')) + '&quote=' + encodeURIComponent(getBaseCurrency()));
-      if (!fxRes.ok) throw new Error('fx');
-      const payload = await fxRes.json();
-      rates = payload && payload.rates ? payload.rates : {};
-      fxMissing = payload && Array.isArray(payload.missing) ? payload.missing : [];
+      const payload = await fetchFxPayload(currencies);
+      rates = payload.rates;
+      fxMissing = payload.missing;
     }
     if (token !== portfolioIncomeToken) return;
     holdingQuotes = quotes;
