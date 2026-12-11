@@ -93,15 +93,6 @@ def _is_holding_industry(ind: str) -> bool:
     }
 
 
-def resolved_per(info: dict):
-    per = safe_float(info.get("trailingPE"))
-    if per is None or per <= 0:
-        per = safe_float(info.get("forwardPE"))
-        if per is not None and per <= 0:
-            per = None
-    return per
-
-
 def dividend_yield_percent(info: dict):
     """Forward yield as a percent (5.06 means 5.06%).
 
@@ -196,14 +187,6 @@ def resolve_score_settings(
     settings["averageYears"] = _clamp_int(years, DEFAULT_AVERAGE_YEARS, 3, 10)
     settings["cutLookbackYears"] = _clamp_int(lookback, DEFAULT_CUT_LOOKBACK_YEARS, 1, 15)
     return settings
-
-
-def resolve_score_thresholds(min_yield=None, max_per=None, minYield=None, maxPer=None):
-    """Older helper. The first value is the yield floor; the P/E cap is unused."""
-    settings = resolve_score_settings(
-        min_yield=min_yield, max_per=max_per, minYield=minYield, maxPer=maxPer,
-    )
-    return settings["yieldFloor"], None
 
 
 # A cash payout above this percent warns. Exactly 100% is still covered.
