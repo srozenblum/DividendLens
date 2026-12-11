@@ -128,6 +128,66 @@ def test_missing_market_data_does_not_raise():
     assert no_dividend["payments"] == []
 
 
+def test_stale_history_is_not_a_forward_dividend():
+    """Old payments are not a forward dividend when Yahoo has no rate.
+
+    MELI's last payments are 0.15 from 2016-2017, and the live rate fields
+    are empty, so the estimate must be empty rather than 0.60 a year.
+    VZ still pays 0.708 each quarter through October 2026, with rate 2.83.
+    """
+    as_of = "2026-12-11"
+    meli = main.dividend_income_plan(
+        {
+            "currency": "USD",
+            "currentPrice": 1500.0,
+            "dividendRate": None,
+            "dividendYield": 0,
+            "trailingAnnualDividendRate": 0,
+        },
+        _series([
+            (2016, 8, 15, 0.15),
+            (2016, 11, 15, 0.15),
+            (2017, 2, 15, 0.15),
+            (2017, 5, 15, 0.15),
+        ]),
+        as_of=as_of,
+    )
+    assert meli["annualDividendPerShare"] is None
+    assert meli["frequency"] is None
+    assert meli["payments"] == []
+
+    quiet = main.dividend_income_plan(
+        {"currency": "USD", "currentPrice": 400.0, "dividendRate": None, "dividendYield": 0},
+        {},
+        as_of=as_of,
+    )
+    assert quiet["annualDividendPerShare"] is None
+    assert quiet["payments"] == []
+
+    vz_rows = []
+    for year in (2025, 2026):
+        for month in (1, 4, 7, 10):
+            if (year, month) > (2026, 10):
+                continue
+            vz_rows.append((year, month, 10, 0.708))
+    vz = main.dividend_income_plan(
+        {
+            "currency": "USD",
+            "currentPrice": 40.0,
+            "dividendRate": 2.83,
+            "dividendYield": 6.9,
+        },
+        _series(vz_rows),
+        as_of=as_of,
+    )
+    assert vz["annualDividendPerShare"] == 2.83
+    assert vz["frequency"] == 4
+    assert vz["payments"]
+    assert all(abs(row["amountPerShare"] - (2.83 / 4)) < 1e-6 for row in vz["payments"])
+    assert "2026-10-10" not in {row["exDate"] for row in vz["payments"]}
+    assert any(row["exDate"] >= "2027-01-01" for row in vz["payments"])
+
+
 def test_withholding_net_uses_the_shared_rate():
     """Net income goes through withholding.js, including the 0–50 clamp."""
     script = r"""
@@ -461,6 +521,7 @@ if __name__ == "__main__":
     test_gbp_dividend_rate_is_scaled_into_pence()
     test_forward_rate_wins_when_it_is_already_in_the_quote_currency()
     test_missing_market_data_does_not_raise()
+    test_stale_history_is_not_a_forward_dividend()
     test_withholding_net_uses_the_shared_rate()
     test_partial_income_skips_positions_without_a_dividend()
     print("All portfolio income tests passed.")
