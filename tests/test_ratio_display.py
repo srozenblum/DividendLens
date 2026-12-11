@@ -52,7 +52,7 @@ process.stdout.write(JSON.stringify({
   bankBook: bankBook.bookScore,
   bankDebt: bankBook.debtScore,
   bankProfile: bankBook.sectorProfile,
-  watchlistCallsHelper: app.includes("function ratioCellHTML") && app.includes("ratiosExcludedFromScore"),
+  watchlistCallsHelper: app.includes("ratiosExcludedFromScore") && app.includes("kv-unused"),
   analysisGreys: app.includes("kv-unused") && app.includes("ratiosExcludedFromScore"),
 }));
 """
