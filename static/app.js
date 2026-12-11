@@ -993,12 +993,7 @@ function recommendationHistorySectionHTML(symbol) {
   const entries = chronologicalRecommendationHistory(getRecHistory(), symbol).slice().reverse();
   if (!entries.length) return '';
   const today = localISODate();
-  const rows = entries.map(entry => {
-    let line = '';
-    try { line = labelChangeLine(entry, today); }
-    catch (err) { line = formatRecommendationChange(entry, today); }
-    return `<li class="rec-history-row"><span class="rec-history-move">${esc(line)}</span></li>`;
-  }).join('');
+  const rows = entries.map(entry => recommendationHistoryRowHTML(entry, today)).join('');
   return (
     `<section class="rec-history-block" id="rec-history-block" aria-label="Recommendation history">` +
     `<div class="rec-history-head">` +
@@ -1784,30 +1779,91 @@ function comparisonDisplayLine(line) {
   return String(line || '').replace(/\s+\((better|near|worse|none)\)\s*$/, '');
 }
 
+function comparisonBarHTML(kind, scores) {
+  if (!scores) return '';
+  const short = kind === 'pe' ? scores.peShort === true : scores.yieldShort === true;
+  const median = Number(kind === 'pe' ? scores.peAverage : scores.yieldAverage);
+  const state = kind === 'pe' ? scores.peState : scores.yieldState;
+  const metrics = currentAnalysis && currentAnalysis.metrics;
+  const current = Number(kind === 'pe' ? metrics && metrics.per : metrics && metrics.dividendYield);
+  if (short || !(median > 0) || !Number.isFinite(current)) return '';
+  const span = Math.min(1, Math.max(0, (current / median - 0.5)));
+  const dot = span * 100;
+  const tone = state === 'better' ? 'better' : (state === 'worse' ? 'worse' : 'near');
+  const left = Math.min(50, dot);
+  const width = Math.abs(dot - 50);
+  return (
+    `<span class="cmp-bar" aria-hidden="true">` +
+    `<span class="cmp-bar-track">` +
+    `<span class="cmp-bar-fill cmp-bar-${tone}" style="left:${left.toFixed(1)}%;width:${width.toFixed(1)}%"></span>` +
+    `<span class="cmp-bar-tick"></span>` +
+    `<span class="cmp-bar-dot cmp-bar-${tone}" style="left:${dot.toFixed(1)}%"></span>` +
+    `</span></span>`
+  );
+}
+
 function comparisonLineHTML(line, kind, scores) {
   const text = comparisonDisplayLine(line);
   if (!text) return '';
-  return esc(text) + metricWithDotHTML('', kind, scores);
+  return `<span class="cmp-line-text">${esc(text)}</span>` + comparisonBarHTML(kind, scores);
 }
 
-function scoreStatusLabel(scoreKey, value) {
-  if (value == null || value === 'unavailable') return '';
-  if (value === 'not_applicable') return 'Not used';
+function scoreStatus(scoreKey, value) {
+  if (value == null || value === 'unavailable') return null;
+  if (value === 'not_applicable') return { label: 'Not used', cls: 's-gray' };
   const cfg = (SCORE_CFG[scoreKey] || {})[value];
-  return cfg ? cfg.label : '';
+  return cfg || null;
+}
+
+function statusTone(status) {
+  if (!status) return '';
+  const label = status.label || status;
+  if (label === 'Fair Value' || label === 'Not used' || label === 'N/A' || label === 'Not Applicable') return 'neutral';
+  const cls = status.cls || '';
+  if (cls === 's-green') return 'good';
+  if (cls === 's-red') return 'bad';
+  if (cls === 's-yellow') return 'caution';
+  return 'neutral';
 }
 
 function analysisKvRow(label, value, tooltip, status, unused) {
   const tip = tooltip
     ? `<span class="info-icon info-icon-inline" data-tooltip="${esc(tooltip)}" onclick="event.stopPropagation()">ⓘ</span>`
     : '';
-  const word = status && status !== 'n/a' && status !== 'N/A' ? `<span class="kv-status">${esc(status)}</span>` : '';
+  const text = status && status.label ? status.label : status;
+  const show = text && text !== 'n/a' && text !== 'N/A';
+  const tone = !unused && show ? statusTone(status) : '';
+  const word = show ? `<span class="kv-status tone-${tone || 'neutral'}">${esc(text)}</span>` : '';
   return (
-    `<div class="kv-row${unused ? ' kv-unused' : ''}">` +
+    `<div class="kv-row${unused ? ' kv-unused' : ''}${tone ? ' tone-' + tone : ''}">` +
     `<dt>${esc(label)}${tip}</dt>` +
     `<dd><span class="kv-value">${esc(detailValue(value))}</span>${word}</dd>` +
     `</div>`
   );
+}
+
+function recommendationHistoryRowHTML(entry, today) {
+  const whenRaw = typeof changeWhen === 'function' ? changeWhen(entry && entry.date, today) : '';
+  const when = whenRaw === 'today' ? 'today' : String(whenRaw || '').replace(/^on /, '');
+  let why = '';
+  try { why = labelChangeReason(entry); }
+  catch (err) { why = ''; }
+  return (
+    `<li class="rec-history-row">` +
+    `<span class="rec-history-move">` +
+    recPillHTML(entry && entry.from) +
+    `<span class="rec-history-arrow" aria-hidden="true">→</span>` +
+    recPillHTML(entry && entry.to) +
+    (when ? `<span class="rec-history-when">· ${esc(when)}</span>` : '') +
+    `</span>` +
+    (why ? `<span class="rec-history-why">${esc(why)}</span>` : '') +
+    `</li>`
+  );
+}
+
+function recPillHTML(code) {
+  const cfg = REC_BADGE_CFG[code] || { label: typeof recommendationLabel === 'function' ? recommendationLabel(code) : String(code || ''), cls: 'rp-gray' };
+  return `<span class="rec-pill ${cfg.cls}">${esc(cfg.label)}</span>`;
 }
 
 function analysisDetailsHTML(data, scores) {
@@ -1836,14 +1892,14 @@ function analysisDetailsHTML(data, scores) {
       'P/B',
       metrics.priceToBook != null ? Number(metrics.priceToBook).toFixed(2) + 'x' : '—',
       bookUnused ? ratioUnusedTooltip('priceToBook') : bookMetric.tooltip,
-      bookUnused ? 'Not used' : scoreStatusLabel('bookScore', live.bookScore),
+      bookUnused ? { label: 'Not used', cls: 's-gray' } : scoreStatus('bookScore', live.bookScore),
       bookUnused
     ),
     analysisKvRow(
       'Debt/EBITDA',
       metrics.debtToEbitda != null ? Number(metrics.debtToEbitda).toFixed(2) + 'x' : '—',
       debtUnused ? ratioUnusedTooltip('debtToEbitda') : debtMetric.tooltip,
-      debtUnused ? 'Not used' : scoreStatusLabel('debtScore', live.debtScore),
+      debtUnused ? { label: 'Not used', cls: 's-gray' } : scoreStatus('debtScore', live.debtScore),
       debtUnused
     ),
   ].join('');
@@ -1853,16 +1909,16 @@ function analysisDetailsHTML(data, scores) {
       'Payout',
       metrics.payoutRatio != null ? Number(metrics.payoutRatio).toFixed(1) + '%' : '—',
       payoutMetric.tooltip,
-      scoreStatusLabel('payoutScore', live.payoutScore)
+      scoreStatus('payoutScore', live.payoutScore)
     ),
-    analysisKvRow(cash.label === 'FFO Payout' ? 'FFO payout' : 'FCF payout', cash.value, cash.tooltip, cash.badge.label, cashUnused),
-    analysisKvRow('Years paid', formatSustainYears(metrics.yearsDividendPaid), YEARS_PAID_TOOLTIP, paid.label),
-    analysisKvRow('Years raised', formatSustainYears(metrics.yearsDividendRaised), YEARS_RAISED_TOOLTIP, raised.label),
-    analysisKvRow('5y CAGR', formatCagr(metrics.dividendCagr5y), CAGR_TOOLTIP, cagrStatus),
+    analysisKvRow(cash.label === 'FFO Payout' ? 'FFO payout' : 'FCF payout', cash.value, cash.tooltip, cash.badge.label === 'n/a' ? null : cash.badge, cashUnused),
+    analysisKvRow('Years paid', formatSustainYears(metrics.yearsDividendPaid), YEARS_PAID_TOOLTIP, paid.label === 'Paid' ? null : paid),
+    analysisKvRow('Years raised', formatSustainYears(metrics.yearsDividendRaised), YEARS_RAISED_TOOLTIP, raised.label === 'Raised' ? null : raised),
+    analysisKvRow('5y CAGR', formatCagr(metrics.dividendCagr5y), CAGR_TOOLTIP, cagrStatus ? cagr : null),
   ].join('');
   return (
     `<div class="detail-summary">` +
-    `<p class="detail-reason" id="analysis-reason">${esc(live.reason || '')}</p>` +
+    `<p class="detail-reason${live.dividendCutYear ? ' detail-reason-bad' : ''}" id="analysis-reason">${esc(live.reason || '')}</p>` +
     `<p class="detail-line" id="analysis-yield-line">${comparisonLineHTML(live.yieldLine, 'yield', live)}</p>` +
     `<p class="detail-line" id="analysis-pe-line">${comparisonLineHTML(live.peLine, 'pe', live)}</p>` +
     `</div>` +
