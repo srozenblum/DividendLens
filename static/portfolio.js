@@ -1,7 +1,8 @@
 // Portfolio income from the purchase ledger. Shares still held are buys
 // minus sells. Income is the forward annual dividend per share times those
-// shares, gross and net of the single withholding rate. AUD amounts use the
-// rate from /api/fx. A missing figure is null, which the page shows as n/a.
+// shares, gross and net of the single withholding rate. Totals use the base
+// currency from /api/fx. A position with no forward dividend is left out of
+// the annual total; its own cells stay n/a. A missing price or rate does not raise.
 //
 // dlHoldings was a second share list. migrateHoldingsIntoLedger copies it
 // into the ledger once, then deletes the key.
@@ -462,6 +463,24 @@ function sumOrNull(values) {
   return values.reduce((total, value) => total + value, 0);
 }
 
+function sumKnown(values) {
+  let total = 0;
+  let any = false;
+  for (const value of values) {
+    if (value == null || !Number.isFinite(value)) continue;
+    total += value;
+    any = true;
+  }
+  return any ? total : null;
+}
+
+function dividendGapNote(count) {
+  const missing = Number(count) || 0;
+  if (missing <= 0) return '';
+  if (missing === 1) return '1 position without dividend data';
+  return missing + ' positions without dividend data';
+}
+
 function localISODate(date) {
   if (typeof date === 'string' && /^\d{4}-\d{2}-\d{2}$/.test(date)) return date;
   const value = date instanceof Date ? date : new Date();
@@ -499,14 +518,14 @@ function sharesForCalendarPayment(row, payment, today) {
 }
 
 function portfolioSnapshot(holdings, quotes, fxRates, taxRate, today, base) {
-  const quote = base || 'AUD';
+  const baseCurrency = base || 'AUD';
   const rates = fxRates || {};
   const asOf = localISODate(today);
   const rows = (holdings || []).map(holding => {
-    const quote = quotes && quotes[holding.symbol] ? quotes[holding.symbol] : null;
-    const plan = quote && quote.incomePlan ? quote.incomePlan : null;
-    const income = holdingIncome(plan, holding.shares, plan ? rates[plan.currency] : null, taxRate, quote);
-    const name = (holding.name || (quote && quote.companyName) || '').trim();
+    const stock = quotes && quotes[holding.symbol] ? quotes[holding.symbol] : null;
+    const plan = stock && stock.incomePlan ? stock.incomePlan : null;
+    const income = holdingIncome(plan, holding.shares, plan ? rates[plan.currency] : null, taxRate, baseCurrency);
+    const name = (holding.name || (stock && stock.companyName) || '').trim();
     return {
       symbol: holding.symbol,
       name,
@@ -547,12 +566,15 @@ function portfolioSnapshot(holdings, quotes, fxRates, taxRate, today, base) {
         if (!(Number(qty) > SHARE_DUST)) continue;
         const gross = scaleByShares(payment.amountPerShare, qty);
         const net = gross == null ? null : netOfWithholdingFn(gross, taxRate);
-        const rate = fxForCurrency(row.currency, rates[row.currency], quote);
+        const rate = fxForCurrency(row.currency, rates[row.currency], baseCurrency);
+        const payDate = payment.payDate || null;
+        let status = payment.status === 'announced' ? 'announced' : 'projected';
+        if (status === 'announced' && payDate && String(payDate).slice(0, 10) <= asOf) status = 'received';
         payments.push({
           symbol: row.symbol,
-          status: payment.status === 'announced' ? 'announced' : 'projected',
+          status,
           exDate: payment.exDate || null,
-          payDate: payment.payDate || null,
+          payDate,
           currency: row.currency,
           gross,
           net,
@@ -568,12 +590,25 @@ function portfolioSnapshot(holdings, quotes, fxRates, taxRate, today, base) {
       label: monthLabel(month),
       payments,
       incomplete,
-      grossAud: payments.length && !incomplete ? sumOrNull(payments.map(payment => payment.grossAud)) : null,
-      netAud: payments.length && !incomplete ? sumOrNull(payments.map(payment => payment.netAud)) : null,
+      grossAud: sumKnown(payments.map(payment => payment.grossAud)),
+      netAud: sumKnown(payments.map(payment => payment.netAud)),
     };
   });
 
-  return { rows, totals, calendar, base: quote, taxRate: netOfWithholdingFn(100, taxRate) == null ? null : taxRate };
+  const missingDividend = rows.filter(row => row.gross == null);
+  const incomeRows = rows.filter(row => row.gross != null && row.value != null && row.grossAud != null && row.valueAud != null);
+  totals.missingDividendCount = missingDividend.length;
+  totals.missingDividendSymbols = missingDividend.map(row => row.symbol);
+  totals.grossAud = sumKnown(rows.map(row => row.grossAud));
+  totals.netAud = sumKnown(rows.map(row => row.netAud));
+  totals.grossMonthAud = totals.grossAud == null ? null : totals.grossAud / 12;
+  totals.netMonthAud = totals.netAud == null ? null : totals.netAud / 12;
+  totals.yieldPct = yieldOnValue(
+    sumKnown(incomeRows.map(row => row.grossAud)),
+    sumKnown(incomeRows.map(row => row.valueAud)),
+  );
+
+  return { rows, totals, calendar, base: baseCurrency, taxRate: netOfWithholdingFn(100, taxRate) == null ? null : taxRate };
 }
 
 function nextMonths(fromDate, count) {
@@ -646,15 +681,16 @@ function holdingsSummaryHTML(model) {
   if (!totals.holdingCount) return '';
   const base = model.base || 'AUD';
   const cards = [
-    ['Market value', formatAmount(totals.valueAud, base)],
-    ['Gross income / year', formatAmount(totals.grossAud, base)],
-    ['Net income / year', formatAmount(totals.netAud, base)],
-    ['Yield on value', formatYield(totals.yieldPct)],
+    ['Gross / year', formatAmount(totals.grossAud, base), 'Before withholding', false],
+    ['Net / year', formatAmount(totals.netAud, base), 'After the Settings withholding rate', true],
+    ['Gross / month', formatAmount(totals.grossMonthAud, base), 'One twelfth of the annual gross', false],
+    ['Net / month', formatAmount(totals.netMonthAud, base), 'One twelfth of the annual net', false],
   ];
-  return cards.map(([label, value], index) => (
-    `<div class="summary-card${index === 2 ? ' summary-card-accent' : ''}">` +
+  return cards.map(([label, value, sub, accent]) => (
+    `<div class="summary-card${accent ? ' summary-card-accent' : ''}">` +
     `<div class="summary-card-label">${label}</div>` +
     `<div class="summary-card-value">${escapeHtml(value)}</div>` +
+    `<div class="summary-card-gross">${escapeHtml(sub)}</div>` +
     `</div>`
   )).join('');
 }
@@ -696,14 +732,14 @@ function calendarHTML(model) {
   const base = model.base || 'AUD';
   const cards = calendar.map(month => {
     let headline = '—';
-    if (month.payments.length) {
-      headline = month.incomplete
-        ? 'n/a'
-        : escapeHtml(formatAmount(month.grossAud, base)) +
-          ' <span class="cal-net">net ' + escapeHtml(formatAmount(month.netAud, base)) + '</span>';
+    if (month.payments.length && month.grossAud != null) {
+      headline = escapeHtml(formatAmount(month.grossAud, base)) +
+        ' <span class="cal-net">net ' + escapeHtml(formatAmount(month.netAud, base)) + '</span>';
+    } else if (month.payments.length) {
+      headline = 'n/a';
     }
     const lines = month.payments.map(payment => {
-      const badge = payment.status === 'announced' ? 'Announced' : 'Projected';
+      const badge = payment.status === 'received' ? 'Received' : (payment.status === 'announced' ? 'Announced' : 'Estimated');
       const when = payment.payDate ? 'Pay ' + payment.payDate : (payment.exDate ? 'Ex ' + payment.exDate : '');
       return (
         `<div class="cal-pay">` +
@@ -766,5 +802,6 @@ if (typeof module !== 'undefined' && module.exports) {
     holdingsSummaryHTML,
     holdingsTableHTML,
     calendarHTML,
+    dividendGapNote,
   };
 }

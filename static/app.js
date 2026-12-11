@@ -196,7 +196,6 @@ function getWithholdingTax() {
 }
 
 function refreshWithholdingViews() {
-  _renderDividendsFromCache();
   if (currentView === 'dividends') _renderDividendsTabContent();
   if (document.getElementById('portfolio-income-summary')) renderPortfolioIncome();
 }
@@ -321,7 +320,6 @@ function setBaseCurrency(code) {
   fxCache = { quote: '', rates: {}, missing: [] };
   holdingFx = {};
   portfolioIncomeLoaded = false;
-  _dividendsCache = null;
   _dividendsTabCache = null;
   if (currentView === 'portfolio') renderPortfolio();
   if (currentView === 'dividends') renderDividendsView();
@@ -2011,7 +2009,6 @@ function signedBaseText(amount, currency) {
 let purchaseDateSortDir = -1; // -1 desc, 1 asc
 let portfolioSearchQuery = '';
 let portfolioSectorFilter = '';
-let _dividendsCache    = null;
 let _dividendsTabCache = null;
 let divTabYearFilter   = 'all';
 let divTabDateSortDir  = -1;
@@ -2033,20 +2030,6 @@ function onPortfolioSearch() {
   const portfolio = getPortfolio();
   renderPortfolioCompanySummary(portfolio);
   renderPortfolioPurchasesTable(portfolio);
-  _renderDividendsFromCache();
-}
-
-function _renderDividendsFromCache() {
-  if (!_dividendsCache) return;
-  const today = localISODate();
-  const payments = flattenDividendPayments(
-    _dividendsCache.companyList,
-    _dividendsCache.results,
-    today,
-  );
-  const totals = dividendMoneyTotals(payments, _dividendsCache.fxRates || {});
-  const cardEl = document.getElementById('dividend-total-card');
-  if (cardEl) cardEl.textContent = totals.received.text;
 }
 
 function renderPortfolio() {
@@ -2062,9 +2045,6 @@ function paintPortfolioPositions() {
   renderPortfolioCompanySummary(portfolio);
   renderPortfolioIncome();
   renderMigrationNotice();
-  // Summary cards are rebuilt above, which resets the dividend total.
-  // Put the received figure back when the dividend cache is already warm.
-  _renderDividendsFromCache();
 }
 
 function paintPortfolio() {
@@ -2073,7 +2053,6 @@ function paintPortfolio() {
   if (searchWrap) searchWrap.classList.toggle('hidden', !portfolio.length);
   populatePfSectorFilter();
   paintPortfolioPositions();
-  renderPortfolioDividendsReceived(portfolio);
 }
 
 function renderPortfolioSummaryCards(portfolio) {
@@ -2110,7 +2089,6 @@ function renderPortfolioSummaryCards(portfolio) {
     { label: 'Number of Companies',         value: String(companies),                 id: null,                  accent: false },
     { label: 'Number of Purchases',         value: String(numPurchases),              id: null,                  accent: false },
     { label: 'Largest Position',            value: largest ? largest.companyName : '—', id: null,               accent: false },
-    { label: '💰 Total Dividends Received', value: '—',                              id: 'dividend-total-card', accent: true  },
   ];
 
   container.innerHTML = cards.map(c =>
@@ -2268,7 +2246,6 @@ function deletePurchase(id) {
   }
   savePortfolio(next);
   _dividendsTabCache = null;
-  _dividendsCache = null;
   renderPortfolio();
 }
 
@@ -2589,33 +2566,12 @@ async function fetchDividendsReceived(portfolio) {
   return { companyList, results, fxRates };
 }
 
-async function renderPortfolioDividendsReceived(portfolio) {
-  _dividendsCache = null;
-
-  if (!portfolio.length) return;
-
-  // Reuse Dividends-tab cache if already populated (same data)
-  if (_dividendsTabCache) {
-    _dividendsCache = _dividendsTabCache;
-    _renderDividendsFromCache();
-    return;
-  }
-
-  // Show loading indicator while data is being fetched
-  const cardEl = document.getElementById('dividend-total-card');
-  if (cardEl) cardEl.textContent = '...';
-
-  const data = await fetchDividendsReceived(portfolio);
-  _dividendsCache = data;
-  _dividendsTabCache = data;
-  _renderDividendsFromCache();
-}
-
-
 // ===== Dividends Tab =====
 
 async function renderDividendsView() {
   const portfolio = getPortfolio();
+  renderPortfolioIncome();
+  if (portfolioIncomeNeedsFetch()) refreshPortfolioIncome(false);
 
   if (!portfolio.length) {
     document.getElementById('div-summary-cards').innerHTML = '';
@@ -2638,7 +2594,6 @@ async function renderDividendsView() {
 
   const data = await fetchDividendsReceived(portfolio);
   _dividendsTabCache = data;
-  _dividendsCache = data;
   _renderDividendsTabContent();
 }
 
@@ -3126,7 +3081,6 @@ function submitSell() {
   savePortfolio(portfolio);
 
   _dividendsTabCache = null;
-  _dividendsCache = null;
   closeSellModal();
   if (currentView === 'portfolio') renderPortfolio();
   if (currentView === 'dividends') renderDividendsView();
@@ -3255,7 +3209,7 @@ function setPortfolioIncomeStatus(text) {
   if (el) el.textContent = text || '';
 }
 
-function renderPortfolioIncomeStatus(holdings) {
+function renderPortfolioIncomeStatus(holdings, model) {
   if (portfolioIncomeNetworkError) {
     setPortfolioIncomeStatus('Could not refresh prices. Saved purchases are unchanged, and missing figures show as n/a.');
     return;
@@ -3263,14 +3217,20 @@ function renderPortfolioIncomeStatus(holdings) {
   const held = new Set(holdings.map(row => row.symbol));
   const failed = portfolioIncomeFailed.filter(symbol => held.has(symbol));
   const notes = [];
+  if (portfolioIncomeLoaded) {
+    const failedSet = new Set(failed);
+    const missing = ((model && model.totals && model.totals.missingDividendSymbols) || [])
+      .filter(symbol => held.has(symbol) && !failedSet.has(symbol));
+    const gap = dividendGapNote(missing.length);
+    if (gap) notes.push(gap + '.');
+  }
   if (failed.length) {
     const noun = failed.length === 1 ? 'ticker' : 'tickers';
     notes.push(failed.length + ' ' + noun + ' could not be refreshed (' + failed.join(', ') + ').');
   }
   if (portfolioIncomeFxMissing.length && held.size) {
-    notes.push('No AUD rate for ' + portfolioIncomeFxMissing.join(', ') + '.');
+    notes.push('No exchange rate for ' + portfolioIncomeFxMissing.join(', ') + '.');
   }
-  if (notes.length) notes.push('Missing figures show as n/a.');
   setPortfolioIncomeStatus(notes.join(' '));
 }
 
@@ -3311,7 +3271,7 @@ function renderPortfolioIncome() {
   summary.innerHTML = holdingsSummaryHTML(model);
   table.innerHTML = holdingsTableHTML(model);
   calendar.innerHTML = calendarHTML(model);
-  renderPortfolioIncomeStatus(holdings);
+  renderPortfolioIncomeStatus(holdings, model);
 }
 
 function renderMigrationNotice() {
