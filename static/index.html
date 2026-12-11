@@ -230,31 +230,32 @@
         </select>
       </div>
       <div id="portfolio-company-container"></div>
-
-      <h3 class="section-title" id="portfolio-income-title">Estimated income</h3>
-      <p id="portfolio-income-note" class="holdings-note">Estimated dividends for the shares still held. Shares come from purchases minus sales. Gross is the forward annual dividend times those shares. Net uses the withholding rate in Settings. Totals use the base currency in Settings and a live exchange rate.</p>
-      <p id="portfolio-income-status" class="holdings-status" role="status"></p>
-      <div id="portfolio-income-summary" class="summary-cards holdings-summary"></div>
-      <div id="portfolio-income-table"></div>
-
-      <h3 class="section-title" id="portfolio-calendar-title">Dividend calendar</h3>
-      <p id="portfolio-calendar-note" class="holdings-note">Expected payments over the next 12 months, in the base currency. Announced dates are already published. A dividend that has gone ex stays here until its pay date, for the shares held before that ex-date. Projected dates repeat the recent payment cycle.</p>
-      <div id="portfolio-calendar"></div>
-
       <div id="portfolio-purchases-container"></div>
     </div>
   </div>
 
   <!-- ===== View: Dividends ===== -->
   <div id="view-dividends" class="view">
-    <div class="view-container">
+    <div class="view-container holdings-wide">
       <div class="view-header">
         <h2 class="view-title">Dividends</h2>
         <select id="div-year-filter" class="filter-select" onchange="onDivYearFilter(this.value)">
           <option value="all">All Time</option>
         </select>
       </div>
-      <p class="dividends-section-note">A dividend counts as received on its pay date. Until then it stays pending, even after the ex-date. Each amount uses the stock's own currency. Totals are converted to the base currency in Settings.</p>
+
+      <h3 class="section-title" id="portfolio-income-title">Estimated income</h3>
+      <p id="portfolio-income-note" class="holdings-note">Forward dividend times shares still held, in your base currency: gross before withholding, net after the rate in Settings.</p>
+      <p id="portfolio-income-status" class="holdings-status" role="status"></p>
+      <div id="portfolio-income-summary" class="summary-cards holdings-summary"></div>
+      <div id="portfolio-income-table"></div>
+
+      <h3 class="section-title" id="portfolio-calendar-title">Payment calendar</h3>
+      <p id="portfolio-calendar-note" class="holdings-note">Next 12 months, in your base currency. Each line is the ticker, the estimated amount, and whether that cash is estimated, announced, or already paid.</p>
+      <div id="portfolio-calendar"></div>
+
+      <h3 class="section-title">Received and pending</h3>
+      <p class="dividends-section-note">Counted on the pay date. Net is after the Settings withholding rate, and the totals are in your base currency. Pending has not been paid yet.</p>
       <div id="div-summary-cards" class="summary-cards div-summary-grid"></div>
       <div id="div-annual-chart" class="chart-card" style="display:none">
         <div class="chart-title">Net Dividends Received per Year</div>

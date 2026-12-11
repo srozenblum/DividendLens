@@ -1434,7 +1434,7 @@ tr.row-fails-filter .rec-pill { color: var(--text); }
 /* ===== Portfolio Summary Cards ===== */
 .summary-cards {
   display: grid;
-  grid-template-columns: repeat(5, 1fr);
+  grid-template-columns: repeat(4, 1fr);
   gap: 12px;
   margin-bottom: 24px;
 }
@@ -1950,7 +1950,7 @@ tr:hover .ticker-goto-icon { opacity: 1; }
   line-height: 1.45;
 }
 .migration-notice p { margin: 0; }
-#view-portfolio .section-title + .holdings-note { margin-top: 4px; }
+.section-title + .holdings-note { margin-top: 4px; }
 .migration-notice .wl-refresh-btn { flex: 0 0 auto; }
 .pnl-pos { color: var(--green); font-weight: 600; }
 .pnl-neg { color: var(--red); font-weight: 600; }
@@ -2042,7 +2042,7 @@ tr:hover .ticker-goto-icon { opacity: 1; }
   border-radius: 100px;
   padding: 1px 6px;
 }
-.cal-badge-announced { background: var(--green-dim); color: var(--green); }
+.cal-badge-announced, .cal-badge-received { background: var(--green-dim); color: var(--green); }
 .cal-badge-projected { background: var(--gray-dim); color: var(--text-muted); }
 
 .dividends-table .div-money { white-space: nowrap; }

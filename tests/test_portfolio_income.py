@@ -345,14 +345,15 @@ process.stdout.write(JSON.stringify(out));
         {"symbol": "SAN.PA", "shares": 5, "name": "Sanofi"},
     ]
 
-    # SAN.PA has no quote, so the portfolio totals stay n/a instead of a partial sum.
+    # SAN.PA has no quote. Its income stays n/a, and the total keeps Coca-Cola's dividend.
     assert result["snapshot"]["names"] == ["Coca-Cola", "Sanofi"]
     gross = result["snapshot"]["gross"]
     assert abs(gross[0] - 24) < 1e-9
     assert gross[1] is None
     assert result["snapshot"]["totals"]["valueAud"] is None
-    assert result["snapshot"]["totals"]["grossAud"] is None
-    assert result["snapshot"]["totals"]["yieldPct"] is None
+    assert abs(result["snapshot"]["totals"]["grossAud"] - 36) < 1e-9
+    assert result["snapshot"]["totals"]["missingDividendCount"] == 1
+    assert abs(result["snapshot"]["totals"]["yieldPct"] - 6) < 1e-9
     december = result["snapshot"]["december"]
     assert december["payments"][0]["status"] == "announced"
     assert december["payments"][0]["gross"] == 6
@@ -378,6 +379,72 @@ process.stdout.write(JSON.stringify(out));
     assert abs(pending["soldDecember"]["payments"][0]["gross"] - 1.968) < 1e-9
 
 
+def test_partial_income_skips_positions_without_a_dividend():
+    """One holding with no forward dividend must not blank the annual total."""
+    script = r"""
+const { portfolioSnapshot, holdingsSummaryHTML, calendarHTML, dividendGapNote } = require("./static/portfolio.js");
+const snap = portfolioSnapshot(
+  [
+    { symbol: "KO", shares: 10, name: "Coca-Cola" },
+    { symbol: "SAN.PA", shares: 5, name: "Sanofi" },
+  ],
+  {
+    KO: { companyName: "Coca-Cola", incomePlan: {
+      currency: "USD", price: 40, annualDividendPerShare: 2.4, frequency: 4,
+      months: ["2026-12"],
+      payments: [
+        { exDate: "2026-12-01", payDate: "2026-12-16", month: "2026-12", amountPerShare: 0.6, status: "projected" },
+      ],
+    }},
+    "SAN.PA": { companyName: "Sanofi", incomePlan: {
+      currency: "EUR", price: 90, annualDividendPerShare: null, frequency: null,
+      months: [], payments: [],
+    }},
+  },
+  { USD: 1.5, EUR: 1.6 },
+  0,
+  "2026-12-11",
+  "EUR",
+);
+const html = holdingsSummaryHTML(snap);
+const calendar = calendarHTML(snap);
+process.stdout.write(JSON.stringify({
+  grossAud: snap.totals.grossAud,
+  netAud: snap.totals.netAud,
+  grossMonthAud: snap.totals.grossMonthAud,
+  missing: snap.totals.missingDividendSymbols,
+  note: dividendGapNote(snap.totals.missingDividendCount),
+  notePlural: dividendGapNote(2),
+  htmlHasPartial: html.includes("€36.00"),
+  htmlOmitsBlankTotal: !html.includes(">n/a<"),
+  calendarHasTicker: calendar.includes("KO"),
+  calendarHasMonth: calendar.includes("Dec 2026"),
+  calendarHasEstimated: calendar.includes("Estimated"),
+  december: snap.calendar.find(month => month.month === "2026-12"),
+}));
+"""
+    proc = subprocess.run(["node", "-e", script], capture_output=True, text=True, cwd=ROOT, check=False)
+    if proc.returncode != 0:
+        raise AssertionError(proc.stderr or proc.stdout)
+    result = json.loads(proc.stdout)
+    # 10 shares * 2.40 USD * 1.50 EUR per USD. Sanofi has a price and no dividend.
+    assert abs(result["grossAud"] - 36) < 1e-9
+    assert abs(result["netAud"] - 36) < 1e-9
+    assert abs(result["grossMonthAud"] - 3) < 1e-9
+    assert result["missing"] == ["SAN.PA"]
+    assert result["note"] == "1 position without dividend data"
+    assert result["notePlural"] == "2 positions without dividend data"
+    assert result["htmlHasPartial"] is True
+    assert result["htmlOmitsBlankTotal"] is True
+    assert result["calendarHasTicker"] is True
+    assert result["calendarHasMonth"] is True
+    assert result["calendarHasEstimated"] is True
+    december = result["december"]
+    assert december["payments"][0]["symbol"] == "KO"
+    assert december["payments"][0]["status"] == "projected"
+    assert abs(december["grossAud"] - 9) < 1e-9
+
+
 def _series(rows):
     import datetime
     divs = {}
@@ -395,4 +462,5 @@ if __name__ == "__main__":
     test_forward_rate_wins_when_it_is_already_in_the_quote_currency()
     test_missing_market_data_does_not_raise()
     test_withholding_net_uses_the_shared_rate()
+    test_partial_income_skips_positions_without_a_dividend()
     print("All portfolio income tests passed.")
