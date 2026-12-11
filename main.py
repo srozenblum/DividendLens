@@ -2829,6 +2829,9 @@ _PAYMENT_MONTH_STEP = {12: 1, 4: 3, 2: 6, 1: 12}
 
 # A published ex-date this close to a projected one is the same payment.
 _ANNOUNCED_SNAP_DAYS = 45
+# A payment older than this is not a forward dividend. Fifteen months still
+# covers a late annual payment, and drops a cycle that ended years ago.
+FORWARD_HISTORY_MONTHS = 15
 
 
 def empty_income_plan(info=None):
@@ -3221,12 +3224,23 @@ def _projected_dates(past, frequency, as_of, window):
     return sorted(set(dates))
 
 
+def _recent_dividend_payments(payments, as_of, months=FORWARD_HISTORY_MONTHS):
+    """Payments whose ex-date is not more than `months` before `as_of`.
+
+    A future ex-date is kept. The cutoff day itself is kept. Older payments
+    must not become the forward rate or the calendar when Yahoo has no rate.
+    """
+    cutoff = _add_months(as_of, -int(months))
+    return [item for item in payments if item[0] >= cutoff]
+
+
 def _build_income_plan(info, divs, as_of, month_count):
     plan = empty_income_plan(info)
     window = calendar_months(as_of, month_count)
     plan["months"] = window
     try:
         payments = [item for item in _dividend_payments(divs) if item[1] > 0]
+        payments = _recent_dividend_payments(payments, as_of)
         regular, _period = _split_regular_payments(payments)
     except Exception:
         # A history that cannot be read still leaves the forward rate usable.
@@ -3359,6 +3373,10 @@ def _build_income_plan(info, divs, as_of, month_count):
             amount = known_amounts[ex_date]
         if amount is None:
             amount = by_month.get(entry["month_for_amount"], flat_amount)
+        # The old cycle was dropped, but Yahoo still published this ex-date
+        # and a forward rate. That rate is the cash for this one payment.
+        if (amount is None or amount <= 0) and entry["status"] == "announced" and annual and annual > 0 and not frequency:
+            amount = annual
         if amount is None or amount <= 0:
             continue
         cash_day = paid or ex_date
@@ -3385,8 +3403,9 @@ def dividend_income_plan(info, divs, as_of=None, months=12):
     Yahoo has published (exDividendDate, and dividendDate when it is present)
     is marked announced. Later dates are projected. An announced dividend
     whose ex-date has passed stays on the calendar at its pay date until
-    that pay date arrives. Missing history or a missing rate leaves those
-    fields empty. This never raises.
+    that pay date arrives. Payments more than fifteen months old are
+    ignored, so a lapsed dividend is not projected from ancient history.
+    Missing history or a missing rate leaves those fields empty. This never raises.
     """
     info = info if isinstance(info, dict) else {}
     try:
