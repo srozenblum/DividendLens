@@ -3089,6 +3089,50 @@ function submitSell() {
 
 // ===== CSV Export =====
 
+function setBackupStatus(text) {
+  const el = document.getElementById('backup-status');
+  if (el) el.textContent = text || '';
+}
+
+function exportBackup() {
+  const day = localISODate();
+  const backup = buildBackup(localStorage, day);
+  const blob = new Blob([JSON.stringify(backup, null, 2)], { type: 'application/json' });
+  const url = URL.createObjectURL(blob);
+  const link = document.createElement('a');
+  link.href = url;
+  link.download = 'dividendlens-backup-' + day + '.json';
+  document.body.appendChild(link);
+  link.click();
+  document.body.removeChild(link);
+  URL.revokeObjectURL(url);
+  setBackupStatus('Backup downloaded.');
+}
+
+function importBackup(input) {
+  const file = input && input.files && input.files[0];
+  if (input) input.value = '';
+  if (!file) return;
+  const reader = new FileReader();
+  reader.onload = () => {
+    const parsed = parseBackup(String(reader.result || ''));
+    if (!parsed.ok) {
+      setBackupStatus(parsed.error || 'This file is not a valid backup.');
+      return;
+    }
+    const replace = window.confirm('Replace the watchlist, portfolio, and settings in this browser with this backup?');
+    if (!replace) {
+      setBackupStatus('Import cancelled.');
+      return;
+    }
+    applyBackup(localStorage, parsed.data);
+    setBackupStatus('Backup restored.');
+    location.reload();
+  };
+  reader.onerror = () => setBackupStatus('Could not read that file.');
+  reader.readAsText(file);
+}
+
 function exportCSV(filename, headers, rows) {
   const escape = v => {
     const s = String(v ?? '');

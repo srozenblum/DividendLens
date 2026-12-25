@@ -428,6 +428,11 @@ body {
   color: var(--accent-green);
   border-color: var(--accent-green);
 }
+.backup-actions {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+}
 
 /* Slider fields */
 .settings-field {

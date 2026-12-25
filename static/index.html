@@ -148,6 +148,17 @@
       <p class="settings-sublabel">A watchlist refresh records a recommendation when it changes. Changing these settings does not.</p>
       <button type="button" class="reset-defaults-btn" onclick="clearAllRecHistory()">Clear history</button>
     </div>
+
+    <div class="settings-section">
+      <span class="settings-label">Backup</span>
+      <p class="settings-sublabel">A JSON file with the watchlist, the portfolio, and these settings. Import replaces what is stored in this browser.</p>
+      <div class="backup-actions">
+        <button type="button" class="reset-defaults-btn" onclick="exportBackup()">Export backup (JSON)</button>
+        <button type="button" class="reset-defaults-btn" onclick="document.getElementById('backup-file').click()">Import backup (JSON)</button>
+        <input type="file" id="backup-file" accept="application/json,.json" hidden onchange="importBackup(this)">
+      </div>
+      <p id="backup-status" class="settings-hint" role="status"></p>
+    </div>
   </div>
 
   <!-- ===== View: Analyze ===== -->
@@ -362,6 +373,7 @@
   <script src="recHistory.js"></script>
   <script src="withholding.js"></script>
   <script src="portfolio.js"></script>
+  <script src="backup.js"></script>
   <script src="app.js"></script>
 </body>
 </html>
