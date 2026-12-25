@@ -443,7 +443,7 @@ process.stdout.write(JSON.stringify(out));
 def test_partial_income_skips_positions_without_a_dividend():
     """One holding with no forward dividend must not blank the annual total."""
     script = r"""
-const { portfolioSnapshot, holdingsSummaryHTML, calendarHTML, dividendGapNote } = require("./static/portfolio.js");
+const { portfolioSnapshot, holdingsSummaryHTML, holdingsTableHTML, calendarHTML, dividendGapNote, withholdingLabel } = require("./static/portfolio.js");
 const snap = portfolioSnapshot(
   [
     { symbol: "KO", shares: 10, name: "Coca-Cola" },
@@ -468,20 +468,51 @@ const snap = portfolioSnapshot(
   "EUR",
 );
 const html = holdingsSummaryHTML(snap);
+const table = holdingsTableHTML(snap);
 const calendar = calendarHTML(snap);
 process.stdout.write(JSON.stringify({
   grossAud: snap.totals.grossAud,
   netAud: snap.totals.netAud,
   grossMonthAud: snap.totals.grossMonthAud,
   missing: snap.totals.missingDividendSymbols,
-  note: dividendGapNote(snap.totals.missingDividendCount),
-  notePlural: dividendGapNote(2),
+  note: dividendGapNote(snap.totals.missingDividendSymbols),
+  notePlural: dividendGapNote(["MELI", "TSLA"]),
+  noteMany: dividendGapNote(["A", "B", "C", "D", "E"]),
+  withholding: withholdingLabel(19),
+  withholdingHalf: withholdingLabel(19.5),
+  tableHasSanofi: table.includes("SAN.PA"),
+  tableHasShares: table.includes(">Shares<"),
+  tableHasNative: table.includes("money-native"),
+  tableHasBase: table.includes("€36.00"),
   htmlHasPartial: html.includes("€36.00"),
   htmlOmitsBlankTotal: !html.includes(">n/a<"),
+  htmlWithholding: html.includes("After 0% withholding"),
   calendarHasTicker: calendar.includes("KO"),
   calendarHasMonth: calendar.includes("Dec 2026"),
-  calendarHasEstimated: calendar.includes("Estimated"),
+  calendarHasEstimated: calendar.includes("Est."),
+  calendarHasBars: calendar.includes("cal-bars") && calendar.includes(">Dec<"),
+  calendarSkipsEmpty: !calendar.includes("No payment"),
+  calendarHasShortDate: calendar.includes("Pay 16 Dec"),
+  calendarHasNet: calendar.includes("€9.00 net"),
   december: snap.calendar.find(month => month.month === "2026-12"),
+  sortOrder: (() => {
+    const ranked = portfolioSnapshot(
+      [
+        { symbol: "LOW", shares: 1, name: "Low" },
+        { symbol: "HIGH", shares: 1, name: "High" },
+      ],
+      {
+        LOW: { companyName: "Low", incomePlan: { currency: "EUR", price: 10, annualDividendPerShare: 1, frequency: 1, months: [], payments: [] } },
+        HIGH: { companyName: "High", incomePlan: { currency: "EUR", price: 10, annualDividendPerShare: 4, frequency: 1, months: [], payments: [] } },
+      },
+      { EUR: 1 },
+      0,
+      "2026-12-11",
+      "EUR",
+    );
+    const html = holdingsTableHTML(ranked);
+    return html.indexOf("HIGH") < html.indexOf("LOW");
+  })(),
 }));
 """
     proc = subprocess.run(["node", "-e", script], capture_output=True, text=True, cwd=ROOT, check=False)
@@ -493,13 +524,26 @@ process.stdout.write(JSON.stringify({
     assert abs(result["netAud"] - 36) < 1e-9
     assert abs(result["grossMonthAud"] - 3) < 1e-9
     assert result["missing"] == ["SAN.PA"]
-    assert result["note"] == "1 position without dividend data"
-    assert result["notePlural"] == "2 positions without dividend data"
+    assert result["note"] == "1 non-dividend holding excluded (SAN.PA)"
+    assert result["notePlural"] == "2 non-dividend holdings excluded (MELI, TSLA)"
+    assert result["noteMany"] == "5 non-dividend holdings excluded"
+    assert result["withholding"] == "After 19% withholding"
+    assert result["withholdingHalf"] == "After 19.5% withholding"
+    assert result["tableHasSanofi"] is False
+    assert result["tableHasShares"] is False
+    assert result["tableHasNative"] is False
+    assert result["sortOrder"] is True
+    assert result["tableHasBase"] is True
+    assert result["htmlWithholding"] is True
     assert result["htmlHasPartial"] is True
     assert result["htmlOmitsBlankTotal"] is True
     assert result["calendarHasTicker"] is True
     assert result["calendarHasMonth"] is True
     assert result["calendarHasEstimated"] is True
+    assert result["calendarHasBars"] is True
+    assert result["calendarSkipsEmpty"] is True
+    assert result["calendarHasShortDate"] is True
+    assert result["calendarHasNet"] is True
     december = result["december"]
     assert december["payments"][0]["symbol"] == "KO"
     assert december["payments"][0]["status"] == "projected"

@@ -474,11 +474,20 @@ function sumKnown(values) {
   return any ? total : null;
 }
 
-function dividendGapNote(count) {
-  const missing = Number(count) || 0;
-  if (missing <= 0) return '';
-  if (missing === 1) return '1 position without dividend data';
-  return missing + ' positions without dividend data';
+function dividendGapNote(symbols) {
+  const list = Array.isArray(symbols) ? symbols.map(symbol => String(symbol || '').trim()).filter(Boolean) : [];
+  if (!list.length) return '';
+  const noun = list.length === 1 ? 'holding' : 'holdings';
+  const named = list.length <= 4 ? ' (' + list.join(', ') + ')' : '';
+  return list.length + ' non-dividend ' + noun + ' excluded' + named;
+}
+
+function withholdingLabel(rate) {
+  const value = Number(rate);
+  if (!Number.isFinite(value)) return 'After withholding';
+  const rounded = Math.round(value * 10) / 10;
+  const text = Number.isInteger(rounded) ? String(rounded) : rounded.toFixed(1);
+  return 'After ' + text + '% withholding';
 }
 
 function localISODate(date) {
@@ -682,7 +691,7 @@ function holdingsSummaryHTML(model) {
   const base = model.base || 'AUD';
   const cards = [
     ['Gross / year', formatAmount(totals.grossAud, base), 'Before withholding', false],
-    ['Net / year', formatAmount(totals.netAud, base), 'After the Settings withholding rate', true],
+    ['Net / year', formatAmount(totals.netAud, base), withholdingLabel(model.taxRate), true],
     ['Gross / month', formatAmount(totals.grossMonthAud, base), 'One twelfth of the annual gross', false],
     ['Net / month', formatAmount(totals.netMonthAud, base), 'One twelfth of the annual net', false],
   ];
@@ -695,12 +704,30 @@ function holdingsSummaryHTML(model) {
   )).join('');
 }
 
+function baseMoneyHTML(native, nativeCurrency, converted, base) {
+  const text = formatAmount(converted, base || 'AUD');
+  const nativeText = formatAmount(native, nativeCurrency);
+  const title = native != null && converted != null && nativeText !== text
+    ? ` title="${escapeHtml(nativeText)}"`
+    : '';
+  return `<div class="money-aud"${title}>${escapeHtml(text)}</div>`;
+}
+
 function holdingsTableHTML(model) {
-  const rows = model.rows || [];
-  if (!rows.length) {
+  const rows = (model.rows || []).filter(row => row && row.gross != null);
+  if (!(model.rows || []).length) {
     return '<p class="empty-state-view">No open positions. Estimated income uses the shares still held after buys and sells. Add a purchase to include a company.</p>';
   }
-  const body = rows.map(row => {
+  if (!rows.length) {
+    return '<p class="empty-state-view">No dividend-paying holdings.</p>';
+  }
+  const sorted = rows.slice().sort((a, b) => {
+    const left = a.netAud == null ? -Infinity : Number(a.netAud);
+    const right = b.netAud == null ? -Infinity : Number(b.netAud);
+    if (right !== left) return right - left;
+    return String(a.symbol || '').localeCompare(String(b.symbol || ''));
+  });
+  const body = sorted.map(row => {
     const cadence = frequencyLabel(row.frequency);
     return (
       `<tr>` +
@@ -709,10 +736,9 @@ function holdingsTableHTML(model) {
       `<div class="holding-name">${escapeHtml(row.name || '')}</div>` +
       (cadence ? `<div class="holding-cadence">${escapeHtml(cadence)}</div>` : '') +
       `</td>` +
-      `<td class="num">${escapeHtml(formatShares(row.shares))}</td>` +
-      `<td class="num">${moneyLines(row.value, row.currency, row.valueAud, model.base)}</td>` +
-      `<td class="num">${moneyLines(row.gross, row.currency, row.grossAud, model.base)}</td>` +
-      `<td class="num">${moneyLines(row.net, row.currency, row.netAud, model.base)}</td>` +
+      `<td class="num">${baseMoneyHTML(row.value, row.currency, row.valueAud, model.base)}</td>` +
+      `<td class="num">${baseMoneyHTML(row.gross, row.currency, row.grossAud, model.base)}</td>` +
+      `<td class="num">${baseMoneyHTML(row.net, row.currency, row.netAud, model.base)}</td>` +
       `<td class="num">${escapeHtml(formatYield(row.yieldPct))}</td>` +
       `</tr>`
     );
@@ -720,46 +746,70 @@ function holdingsTableHTML(model) {
   return (
     `<div class="table-wrap"><table class="data-table holdings-table">` +
     `<thead><tr>` +
-    `<th>Holding</th><th>Shares</th><th>Market value</th>` +
+    `<th>Holding</th><th>Market value</th>` +
     `<th>Gross / year</th><th>Net / year</th><th>Yield</th>` +
     `</tr></thead><tbody>${body}</tbody></table></div>`
   );
+}
+
+function shortCashDate(iso) {
+  const parts = String(iso || '').slice(0, 10).split('-');
+  const month = MONTH_NAMES[Number(parts[1]) - 1];
+  const day = Number(parts[2]);
+  if (!month || !day) return '';
+  return day + ' ' + month;
 }
 
 function calendarHTML(model) {
   const calendar = model.calendar || [];
   if (!model.totals || !model.totals.holdingCount) return '';
   const base = model.base || 'AUD';
-  const cards = calendar.map(month => {
-    let headline = '—';
-    if (month.payments.length && month.grossAud != null) {
-      headline = escapeHtml(formatAmount(month.grossAud, base)) +
-        ' <span class="cal-net">net ' + escapeHtml(formatAmount(month.netAud, base)) + '</span>';
-    } else if (month.payments.length) {
-      headline = 'n/a';
-    }
+  const peak = Math.max(0, ...calendar.map(month => Number(month.netAud) || 0));
+  const bars = calendar.map(month => {
+    const short = MONTH_NAMES[Number(String(month.month || '').split('-')[1]) - 1] || '';
+    const net = month.payments.length ? month.netAud : 0;
+    const amount = month.payments.length ? formatAmount(net, base) : '';
+    const height = peak > 0 && net > 0 ? Math.max(8, Math.round((net / peak) * 100)) : 0;
+    const tip = month.label + (month.payments.length ? ' · ' + formatAmount(net, base) + ' net' : ' · no payment');
+    return (
+      `<div class="cal-bar" title="${escapeHtml(tip)}">` +
+      `<span class="cal-bar-amount">${escapeHtml(amount)}</span>` +
+      `<span class="cal-bar-track"><span class="cal-bar-fill" style="height:${height}%"></span></span>` +
+      `<span class="cal-bar-month">${escapeHtml(short)}</span>` +
+      `</div>`
+    );
+  }).join('');
+  const active = calendar.filter(month => month.payments.length);
+  if (!active.length) {
+    return `<div class="cal-bars">${bars}</div><p class="cal-empty">No payments in the next 12 months.</p>`;
+  }
+  const cards = active.map(month => {
+    const netText = month.netAud == null ? 'n/a' : formatAmount(month.netAud, base) + ' net';
+    const grossTip = month.grossAud == null ? '' : ` title="${escapeHtml(formatAmount(month.grossAud, base) + ' gross')}"`;
     const lines = month.payments.map(payment => {
-      const badge = payment.status === 'received' ? 'Received' : (payment.status === 'announced' ? 'Announced' : 'Estimated');
-      const when = payment.payDate ? 'Pay ' + payment.payDate : (payment.exDate ? 'Ex ' + payment.exDate : '');
+      const badge = payment.status === 'received' ? 'Paid' : (payment.status === 'announced' ? 'Announced' : 'Est.');
+      const when = payment.payDate
+        ? 'Pay ' + shortCashDate(payment.payDate)
+        : (payment.exDate ? 'Ex ' + shortCashDate(payment.exDate) : '');
+      const net = formatAmount(payment.netAud, base);
+      const grossTipPay = payment.grossAud == null ? '' : ` title="${escapeHtml(formatAmount(payment.grossAud, base) + ' gross')}"`;
       return (
         `<div class="cal-pay">` +
-        `<div class="cal-pay-main">` +
         `<span class="wl-ticker">${escapeHtml(payment.symbol)}</span>` +
         `<span class="cal-badge cal-badge-${payment.status}">${badge}</span>` +
-        `</div>` +
-        `<div class="cal-pay-money">${moneyLines(payment.gross, payment.currency, payment.grossAud, base)}</div>` +
-        (when ? `<div class="cal-pay-when">${escapeHtml(when)}</div>` : '') +
+        (when ? `<span class="cal-pay-when">${escapeHtml(when)}</span>` : '') +
+        `<span class="cal-pay-money"${grossTipPay}>${escapeHtml(net)}</span>` +
         `</div>`
       );
     }).join('');
     return (
       `<article class="cal-month">` +
-      `<div class="cal-month-head"><span>${escapeHtml(month.label)}</span><span class="cal-month-total">${headline}</span></div>` +
-      (lines || '<p class="cal-empty">No payment</p>') +
+      `<div class="cal-month-head"><span>${escapeHtml(month.label)}</span><span class="cal-month-total"${grossTip}>${escapeHtml(netText)}</span></div>` +
+      lines +
       `</article>`
     );
   }).join('');
-  return `<div class="cal-grid">${cards}</div>`;
+  return `<div class="cal-bars">${bars}</div><div class="cal-list">${cards}</div>`;
 }
 
 if (typeof module !== 'undefined' && module.exports) {
@@ -803,5 +853,6 @@ if (typeof module !== 'undefined' && module.exports) {
     holdingsTableHTML,
     calendarHTML,
     dividendGapNote,
+    withholdingLabel,
   };
 }

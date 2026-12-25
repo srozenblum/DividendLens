@@ -250,22 +250,25 @@
     <div class="view-container holdings-wide">
       <div class="view-header">
         <h2 class="view-title">Dividends</h2>
-        <select id="div-year-filter" class="filter-select" onchange="onDivYearFilter(this.value)">
-          <option value="all">All Time</option>
-        </select>
       </div>
 
       <h3 class="section-title" id="portfolio-income-title">Estimated income</h3>
       <p id="portfolio-income-note" class="holdings-note">Forward dividend times shares still held, in your base currency: gross before withholding, net after the rate in Settings.</p>
+      <p id="portfolio-income-excluded" class="holdings-note" role="status"></p>
       <p id="portfolio-income-status" class="holdings-status" role="status"></p>
       <div id="portfolio-income-summary" class="summary-cards holdings-summary"></div>
       <div id="portfolio-income-table"></div>
 
       <h3 class="section-title" id="portfolio-calendar-title">Payment calendar</h3>
-      <p id="portfolio-calendar-note" class="holdings-note">Next 12 months, in your base currency. Each line is the ticker, the estimated amount, and whether that cash is estimated, announced, or already paid.</p>
+      <p id="portfolio-calendar-note" class="holdings-note">Next 12 months, net of withholding, in your base currency. The bars are the monthly totals. Each payment is estimated, announced, or already paid.</p>
       <div id="portfolio-calendar"></div>
 
-      <h3 class="section-title">Received and pending</h3>
+      <div class="section-title-row">
+        <h3 class="section-title">Received and pending</h3>
+        <select id="div-year-filter" class="filter-select" onchange="onDivYearFilter(this.value)">
+          <option value="all">All Time</option>
+        </select>
+      </div>
       <p class="dividends-section-note">Counted on the pay date. Net is after the Settings withholding rate, and the totals are in your base currency. Pending has not been paid yet.</p>
       <div id="div-summary-cards" class="summary-cards div-summary-grid"></div>
       <div id="div-annual-chart" class="chart-card" style="display:none">
