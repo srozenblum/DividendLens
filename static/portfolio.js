@@ -810,7 +810,16 @@ function calendarHTML(model) {
       `</article>`
     );
   }).join('');
-  return `<div class="cal-bars">${bars}</div><div class="cal-list">${cards}</div>`;
+  const nets = active.map(month => month.netAud).filter(value => value != null && Number.isFinite(Number(value)));
+  const totalNet = nets.length ? nets.reduce((sum, value) => sum + Number(value), 0) : null;
+  const totalText = totalNet == null ? 'n/a' : formatAmount(totalNet, base) + ' net';
+  const total = (
+    `<div class="cal-year-total">` +
+    `<span>12-month total</span>` +
+    `<span class="cal-month-total">${escapeHtml(totalText)}</span>` +
+    `</div>`
+  );
+  return `<div class="cal-bars">${bars}</div><div class="cal-list">${cards}</div>` + total;
 }
 
 if (typeof module !== 'undefined' && module.exports) {

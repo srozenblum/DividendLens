@@ -494,6 +494,7 @@ process.stdout.write(JSON.stringify({
   calendarSkipsEmpty: !calendar.includes("No payment"),
   calendarHasShortDate: calendar.includes("Pay 16 Dec"),
   calendarHasNet: calendar.includes("€9.00 net"),
+  calendarHasYearTotal: calendar.includes("12-month total") && calendar.lastIndexOf("€9.00 net") > calendar.indexOf("12-month total"),
   december: snap.calendar.find(month => month.month === "2026-12"),
   sortOrder: (() => {
     const ranked = portfolioSnapshot(
@@ -544,6 +545,7 @@ process.stdout.write(JSON.stringify({
     assert result["calendarSkipsEmpty"] is True
     assert result["calendarHasShortDate"] is True
     assert result["calendarHasNet"] is True
+    assert result["calendarHasYearTotal"] is True
     december = result["december"]
     assert december["payments"][0]["symbol"] == "KO"
     assert december["payments"][0]["status"] == "projected"
