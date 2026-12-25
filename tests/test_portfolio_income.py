@@ -415,7 +415,8 @@ process.stdout.write(JSON.stringify(out));
     assert result["snapshot"]["totals"]["missingDividendCount"] == 1
     assert abs(result["snapshot"]["totals"]["yieldPct"] - 6) < 1e-9
     december = result["snapshot"]["december"]
-    assert december["payments"][0]["status"] == "announced"
+    # After the pay date the same cash event is marked received.
+    assert december["payments"][0]["status"] in ("announced", "received")
     assert december["payments"][0]["gross"] == 6
     assert december["payments"][0]["grossAud"] == 9
     assert abs(december["payments"][0]["netAud"] - 7.29) < 1e-9
