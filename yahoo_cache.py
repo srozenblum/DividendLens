@@ -33,6 +33,11 @@ CACHE_MAX_ENTRIES = 512
 # yfinance calls block, so this caps how many run at once.
 YAHOO_CONCURRENCY = 8
 YAHOO_ATTEMPTS = 3
+# A stuck crumb fails every ticker at once. Three finished calls in a row
+# is past one bad symbol. The cooldown stops concurrent failures from
+# resetting the session in a loop.
+YAHOO_RESET_AFTER = 3
+YAHOO_RESET_COOLDOWN_SECONDS = 60
 
 
 class _Miss:
@@ -111,6 +116,11 @@ _YAHOO = threading.BoundedSemaphore(YAHOO_CONCURRENCY)
 _flight_lock = threading.Lock()
 _flights = {}
 
+_session_lock = threading.Lock()
+_consecutive_failures = 0
+_last_reset_at = 0.0
+_reset_clock = time.monotonic
+
 
 class _Flight:
     def __init__(self):
@@ -124,6 +134,76 @@ def clear_market_cache():
     MARKET_CACHE.clear()
     with _flight_lock:
         _flights.clear()
+
+
+def reset_yahoo_session():
+    """Drop the shared yfinance cookie and crumb so the next call starts fresh.
+
+    yfinance 1.9 keeps one YfData singleton. A stale crumb stays until the
+    process restarts unless the cookie, the crumb, and the saved cookie are
+    cleared and the HTTP session is replaced.
+    """
+    try:
+        from yfinance.data import YfData
+        from yfinance._http import new_session
+    except Exception:
+        return
+    data = YfData()
+    with data._cookie_lock:
+        data._crumb = None
+        data._cookie = None
+        session = getattr(data, "_session", None)
+        if session is not None:
+            try:
+                session.cookies.clear()
+            except Exception:
+                pass
+    try:
+        data._set_session(new_session())
+    except Exception:
+        pass
+    try:
+        from yfinance.cache import get_cookie_cache
+        cache = get_cookie_cache()
+        for strategy in ("basic", "csrf", "curlCffi"):
+            cache.store(strategy, None)
+    except Exception:
+        pass
+
+
+def note_yahoo_success():
+    """A finished Yahoo call worked. The consecutive-failure count starts over."""
+    global _consecutive_failures
+    with _session_lock:
+        _consecutive_failures = 0
+
+
+def note_yahoo_failure():
+    """Count one failed Yahoo call. Reset the session after enough in a row.
+
+    Returns True when this call reset the session. A reset inside the
+    cooldown is skipped, and the counter stays so a later call can reset
+    once the cooldown has passed.
+    """
+    global _consecutive_failures, _last_reset_at
+    with _session_lock:
+        _consecutive_failures += 1
+        if _consecutive_failures < YAHOO_RESET_AFTER:
+            return False
+        now = _reset_clock()
+        if _last_reset_at and now - _last_reset_at < YAHOO_RESET_COOLDOWN_SECONDS:
+            return False
+        reset_yahoo_session()
+        _last_reset_at = now
+        _consecutive_failures = 0
+        return True
+
+
+def _note_yahoo_result(failed):
+    if failed:
+        note_yahoo_failure()
+    else:
+        note_yahoo_success()
 
 
 def _symbol_key(symbol) -> str:
@@ -212,7 +292,14 @@ def cached_load(key, ttl, loader, fresh=False):
                 if hit is not CACHE_MISS:
                     flight.value = hit
                     return hit
-            value = _retry(loader)
+            try:
+                value = _retry(loader)
+            except _SkipCache:
+                raise
+            except Exception:
+                _note_yahoo_result(True)
+                raise
+            _note_yahoo_result(False)
         MARKET_CACHE.set(key, value, ttl)
         flight.value = value
         return value
@@ -229,7 +316,13 @@ def cached_load(key, ttl, loader, fresh=False):
 def call_yahoo(loader):
     """Run one blocking Yahoo call under the shared concurrency cap, with retries."""
     with _YAHOO:
-        return _retry(loader)
+        try:
+            value = _retry(loader)
+        except Exception:
+            _note_yahoo_result(True)
+            raise
+        _note_yahoo_result(False)
+        return value
 
 
 def cached_info(symbol, fresh=False) -> dict:
@@ -449,7 +542,7 @@ def cached_fx_pairs(bases, fresh=False):
     symbols = [base + "AUD=X" for base in missing]
 
     def load():
-        return yf.download(
+        frame = yf.download(
             symbols,
             period="5d",
             interval="1d",
@@ -457,6 +550,11 @@ def cached_fx_pairs(bases, fresh=False):
             threads=False,
             group_by="column",
         )
+        # An empty frame is a failed session, not a rate. Raising lets the
+        # shared failure count see it. The caller still gets no rate.
+        if frame is None or getattr(frame, "empty", True):
+            raise RuntimeError("empty fx download")
+        return frame
 
     try:
         parsed = _close_rows(call_yahoo(load))
