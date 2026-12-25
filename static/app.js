@@ -3253,21 +3253,27 @@ function setPortfolioIncomeStatus(text) {
   if (el) el.textContent = text || '';
 }
 
+function setPortfolioIncomeExcluded(text) {
+  const el = document.getElementById('portfolio-income-excluded');
+  if (el) el.textContent = text || '';
+}
+
 function renderPortfolioIncomeStatus(holdings, model) {
+  const held = new Set(holdings.map(row => row.symbol));
+  const failed = portfolioIncomeFailed.filter(symbol => held.has(symbol));
+  if (portfolioIncomeLoaded && !portfolioIncomeNetworkError) {
+    const failedSet = new Set(failed);
+    const missing = ((model && model.totals && model.totals.missingDividendSymbols) || [])
+      .filter(symbol => held.has(symbol) && !failedSet.has(symbol));
+    setPortfolioIncomeExcluded(dividendGapNote(missing));
+  } else {
+    setPortfolioIncomeExcluded('');
+  }
   if (portfolioIncomeNetworkError) {
     setPortfolioIncomeStatus('Could not refresh prices. Saved purchases are unchanged, and missing figures show as n/a.');
     return;
   }
-  const held = new Set(holdings.map(row => row.symbol));
-  const failed = portfolioIncomeFailed.filter(symbol => held.has(symbol));
   const notes = [];
-  if (portfolioIncomeLoaded) {
-    const failedSet = new Set(failed);
-    const missing = ((model && model.totals && model.totals.missingDividendSymbols) || [])
-      .filter(symbol => held.has(symbol) && !failedSet.has(symbol));
-    const gap = dividendGapNote(missing.length);
-    if (gap) notes.push(gap + '.');
-  }
   if (failed.length) {
     const noun = failed.length === 1 ? 'ticker' : 'tickers';
     notes.push(failed.length + ' ' + noun + ' could not be refreshed (' + failed.join(', ') + ').');
@@ -3299,6 +3305,7 @@ function renderPortfolioIncome() {
     table.innerHTML = portfolio.length ? holdingsTableHTML({ rows: [], totals: { holdingCount: 0 } }) : '';
     calendar.innerHTML = '';
     setPortfolioIncomeStatus('');
+    setPortfolioIncomeExcluded('');
     return;
   }
   const transactions = {};
