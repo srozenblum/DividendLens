@@ -1988,7 +1988,8 @@ tr:hover .ticker-goto-icon { opacity: 1; }
 }
 .holdings-table .num { white-space: nowrap; }
 .money-native { color: var(--text-secondary); }
-.money-aud { color: var(--text); font-weight: 600; }
+.money-aud { color: var(--text); font-weight: 400; }
+.money-net { font-weight: 600; }
 .table-btn-buy {
   background: var(--green-dim);
   color: var(--green);
@@ -2072,6 +2073,17 @@ tr:hover .ticker-goto-icon { opacity: 1; }
   color: var(--text);
 }
 .cal-empty { color: var(--text-dim); font-size: 13px; margin: 0; }
+.cal-year-total {
+  display: flex;
+  justify-content: space-between;
+  gap: 8px;
+  align-items: baseline;
+  margin-top: 10px;
+  padding: 10px 12px;
+  font-weight: 600;
+  font-size: 13px;
+  color: var(--text);
+}
 .cal-pay {
   display: flex;
   align-items: center;

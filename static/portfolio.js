@@ -704,13 +704,14 @@ function holdingsSummaryHTML(model) {
   )).join('');
 }
 
-function baseMoneyHTML(native, nativeCurrency, converted, base) {
+function baseMoneyHTML(native, nativeCurrency, converted, base, emphasize) {
   const text = formatAmount(converted, base || 'AUD');
   const nativeText = formatAmount(native, nativeCurrency);
   const title = native != null && converted != null && nativeText !== text
     ? ` title="${escapeHtml(nativeText)}"`
     : '';
-  return `<div class="money-aud"${title}>${escapeHtml(text)}</div>`;
+  const cls = emphasize ? 'money-aud money-net' : 'money-aud';
+  return `<div class="${cls}"${title}>${escapeHtml(text)}</div>`;
 }
 
 function holdingsTableHTML(model) {
@@ -738,7 +739,7 @@ function holdingsTableHTML(model) {
       `</td>` +
       `<td class="num">${baseMoneyHTML(row.value, row.currency, row.valueAud, model.base)}</td>` +
       `<td class="num">${baseMoneyHTML(row.gross, row.currency, row.grossAud, model.base)}</td>` +
-      `<td class="num">${baseMoneyHTML(row.net, row.currency, row.netAud, model.base)}</td>` +
+      `<td class="num">${baseMoneyHTML(row.net, row.currency, row.netAud, model.base, true)}</td>` +
       `<td class="num">${escapeHtml(formatYield(row.yieldPct))}</td>` +
       `</tr>`
     );
@@ -809,7 +810,16 @@ function calendarHTML(model) {
       `</article>`
     );
   }).join('');
-  return `<div class="cal-bars">${bars}</div><div class="cal-list">${cards}</div>`;
+  const nets = active.map(month => month.netAud).filter(value => value != null && Number.isFinite(Number(value)));
+  const totalNet = nets.length ? nets.reduce((sum, value) => sum + Number(value), 0) : null;
+  const totalText = totalNet == null ? 'n/a' : formatAmount(totalNet, base) + ' net';
+  const total = (
+    `<div class="cal-year-total">` +
+    `<span>12-month total</span>` +
+    `<span class="cal-month-total">${escapeHtml(totalText)}</span>` +
+    `</div>`
+  );
+  return `<div class="cal-bars">${bars}</div><div class="cal-list">${cards}</div>` + total;
 }
 
 if (typeof module !== 'undefined' && module.exports) {
