@@ -704,13 +704,14 @@ function holdingsSummaryHTML(model) {
   )).join('');
 }
 
-function baseMoneyHTML(native, nativeCurrency, converted, base) {
+function baseMoneyHTML(native, nativeCurrency, converted, base, emphasize) {
   const text = formatAmount(converted, base || 'AUD');
   const nativeText = formatAmount(native, nativeCurrency);
   const title = native != null && converted != null && nativeText !== text
     ? ` title="${escapeHtml(nativeText)}"`
     : '';
-  return `<div class="money-aud"${title}>${escapeHtml(text)}</div>`;
+  const cls = emphasize ? 'money-aud money-net' : 'money-aud';
+  return `<div class="${cls}"${title}>${escapeHtml(text)}</div>`;
 }
 
 function holdingsTableHTML(model) {
@@ -738,7 +739,7 @@ function holdingsTableHTML(model) {
       `</td>` +
       `<td class="num">${baseMoneyHTML(row.value, row.currency, row.valueAud, model.base)}</td>` +
       `<td class="num">${baseMoneyHTML(row.gross, row.currency, row.grossAud, model.base)}</td>` +
-      `<td class="num">${baseMoneyHTML(row.net, row.currency, row.netAud, model.base)}</td>` +
+      `<td class="num">${baseMoneyHTML(row.net, row.currency, row.netAud, model.base, true)}</td>` +
       `<td class="num">${escapeHtml(formatYield(row.yieldPct))}</td>` +
       `</tr>`
     );

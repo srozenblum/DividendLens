@@ -1988,7 +1988,8 @@ tr:hover .ticker-goto-icon { opacity: 1; }
 }
 .holdings-table .num { white-space: nowrap; }
 .money-native { color: var(--text-secondary); }
-.money-aud { color: var(--text); font-weight: 600; }
+.money-aud { color: var(--text); font-weight: 400; }
+.money-net { font-weight: 600; }
 .table-btn-buy {
   background: var(--green-dim);
   color: var(--green);
